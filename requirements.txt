@@ -2,3 +2,7 @@ robosimstudio @ git+https://github.com/robosimstudio/robosimstudio.git@ba3650c46
 shapely
 usd-core
 pyglet
+resolve-robotics-uri-py
+warp-lang==1.18.0
+numpy==2.2.6
+trimesh==4.12.2

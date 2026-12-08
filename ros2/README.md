@@ -34,3 +34,14 @@ ros2 topic echo /deux_sim/tool_status --once
 ```
 
 Align 성공 후 같은 손·물체의 pick을 호출한다. 서비스의 success는 요청 접수이며 응답 JSON의 serial을 상태 토픽의 last.serial과 맞춰 last.how가 finished인지 확인한다. 서비스 이름은 /deux_sim/{align_pick,pick,align_place,place}/{left,right}/{cola,gopizza}이다. GUI 루틴 실행 중에는 외부 관절 명령을 적용하지 않는다. 외부 제어를 해제하려면 /deux_sim/release_control (std_srvs/srv/Trigger)을 호출한다.
+
+### 라이브 MCAP 기록
+
+호스트의 ROS 2 Jazzy 터미널에서 GUI와 같은 도메인을 지정하고 기록한다. Ctrl+C로 종료하면 현재 디렉터리에 bag이 저장된다.
+
+```bash
+ROS_DOMAIN_ID=80 ros2 bag record -s mcap -o deux_pick \
+  /clock /deux/joint_states /deux/left/ee_pose /deux/right/ee_pose \
+  /camera/image_raw /deux/zed2i_left/depth /wrist_left/image_raw /wrist_right/image_raw \
+  /camera/info /wrist_left/camera_info /wrist_right/camera_info /deux_sim/tool_status
+```

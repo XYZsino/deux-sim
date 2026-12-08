@@ -1,0 +1,37 @@
+{
+  "camera": "left_hand_grasp",
+  "projection": "r=f*theta",
+  "width": 640,
+  "height": 480,
+  "f": 212.42328699518956,
+  "k1": 0.0,
+  "cx": 320.0,
+  "cy": 240.0,
+  "xform": [
+    0,
+    0,
+    0,
+    -0.5082308316173154,
+    0.45229143075150036,
+    0.5712980163899856,
+    0.45907783646262046
+  ],
+  "video_to_state_offset_s": -0.03333335682502422,
+  "train_rms_px": 1.860502181076071,
+  "interleaved_rms_px": 1.865534176335417,
+  "episode9_thumb_rms_px": 1.8653874163505668,
+  "episode9_thumb_samples": 640,
+  "rectified_output": {
+    "fx": 90.0,
+    "fy": 90.0,
+    "cx": 320.0,
+    "cy": 240.0
+  },
+  "status": "working ray model installed via explicit 90px pinhole rectification; thumb-region validation only",
+  "selection_reason": "Fixed supplied CAD lens origin; lower held-out thumb error than pinhole; offset variants hit arbitrary translation bounds",
+  "limitations": [
+    "Same local thumb region in train and held-out episode; no image-edge validation",
+    "No independent left camera distortion calibration or scanner geometry agreement",
+    "Source hand revision versus recording unresolved; no physical camera calibration file"
+  ]
+}

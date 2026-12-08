@@ -1,0 +1,158 @@
+"""ROS Jazzy topic interface for the running DEUX GUI."""
+import json
+import math
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from builtin_interfaces.msg import Time
+from std_msgs.msg import Header, String
+from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import CameraInfo, Image, JointState
+from rosgraph_msgs.msg import Clock
+from trajectory_msgs.msg import JointTrajectory
+from deux_lift_controller_interfaces.msg import LiftCommand
+from deux_hand_msgs.msg import HandCtlMessage
+from std_srvs.srv import Trigger
+from rclpy.qos import QoSProfile, DurabilityPolicy
+from wire import request
+
+CAMS=("zed2i_left","left_wrist_rgb","right_wrist_rgb")
+PREFIX=("/camera","/wrist_left","/wrist_right")
+BUFFER=os.environ["DEUX_BUFFER"]
+HOST_DIR=os.environ["DEUX_HOST_DIR"]
+
+
+class LiveNode(Node):
+    def __init__(self):
+        super().__init__("deux_sim")
+        self.pending={}
+        description = String(data=Path("/live/mobile_deux.urdf").read_text())
+        durable = QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        for topic in ("/robot_description","/arm/robot_description","/mobile/robot_description"):
+            self.create_publisher(String,topic,durable).publish(description)
+        self.tool_status=self.create_publisher(String,"/deux_sim/tool_status",10)
+        for side in ("left","right"):
+            for kind,word in (("cola","coke"),("gopizza","pizza")):
+                for action,phrase in (("pick",f"Pick up the {word} with your {side} hand."),
+                                      ("place",f"Place the {word} on the tray with your {side} hand.")):
+                    for prefix in ("","align_"):
+                        name=("Align: " if prefix else "")+phrase
+                        self.create_service(Trigger,f"/deux_sim/{prefix}{action}/{side}/{kind}",
+                                            self.tool_callback(name))
+        self.last_warning=0
+        self.clock_pub=self.create_publisher(Clock,"/clock",10)
+        self.joints={k:self.create_publisher(JointState,k,10) for k in
+                     ("/arm/joint_states","/mobile/joint_states","/deux/joint_states")}
+        self.odom=self.create_publisher(Odometry,"/mobile/deux_mobile_controller/odom",10)
+        self.ee={s:self.create_publisher(PoseStamped,f"/deux/{s}/ee_pose",10) for s in ("left","right")}
+        self.rgb=[self.create_publisher(Image,p+"/image_raw",1) for p in PREFIX]
+        self.info=[self.create_publisher(CameraInfo,p+("/info" if i==0 else "/camera_info"),1) for i,p in enumerate(PREFIX)]
+        self.depth=self.create_publisher(Image,"/deux/zed2i_left/depth",1)
+        self.create_subscription(JointTrajectory,"/arm/deux_arm_controller/joint_trajectory",self.trajectory,10)
+        self.create_subscription(Twist,"/mobile/cmd_vel",lambda m:self.queue("mobile",[m.linear.x,m.linear.y,m.angular.z]),10)
+        self.create_subscription(LiftCommand,"/lift/control",lambda m:self.queue("lift",m.command),10)
+        for side in self.ee:
+            self.create_subscription(HandCtlMessage,f"/hand/{side}/cmd",lambda m,s=side:self.hand(s,m),10)
+        self.create_service(Trigger,"/deux_sim/release_control",self.release)
+        self.create_timer(1/30,self.tick)
+
+    def tool_callback(self,name):
+        def start(req,res):
+            # Check and dispatch together on the live thread so competing clients cannot queue two tools.
+            code = f'print(json.dumps(deux_sim_io.start_tool(live,{name!r})))'
+            try:
+                reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code="import json; "+code),timeout=5)
+                result=json.loads(reply["stdout"]) if reply["ok"] else reply
+                res.success=result["ok"]
+                res.message=json.dumps(result)
+            except Exception as exc:
+                res.success=False
+                res.message=str(exc)
+            return res
+        return start
+
+    def queue(self,key,value):
+        self.pending[key]=value
+
+    def release(self,req,res):
+        self.pending.clear()
+        self.queue("release",None)
+        res.success=True
+        res.message="Release queued"
+        return res
+
+    def trajectory(self,m):
+        self.queue("arm",[list(m.joint_names),[p.time_from_start.sec+p.time_from_start.nanosec/1e9 for p in m.points],
+                          [list(p.positions) for p in m.points]])
+
+    def hand(self,side,msg):
+        if msg.action_state==2 and not msg.motors:
+            self.queue(side,2)
+        else: self.get_logger().warning("Only DEUX open preset (action_state=2) is calibrated; command ignored.")
+
+    def tick(self):
+        cams=[i for i in range(3) if self.rgb[i].get_subscription_count() or self.info[i].get_subscription_count()
+              or (i==0 and self.depth.get_subscription_count())]
+        commands=list(self.pending.items())
+        self.pending.clear()
+        code=(f'import sys,json; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
+              f'import deux_sim_io; print(json.dumps(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r})))')
+        try:
+            reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code=code),timeout=8)
+            if not reply["ok"]:raise RuntimeError(reply["error"])
+            s=json.loads(reply["stdout"])
+            self.publish_sample(s,cams)
+        except Exception as exc:
+            if time.monotonic()-self.last_warning>3:
+                self.get_logger().warning(str(exc))
+                self.last_warning=time.monotonic()
+
+    def publish_sample(self,s,cams):
+        self.tool_status.publish(String(data=json.dumps(s["tool"])))
+        for err in s["errors"]: self.get_logger().warning(err)
+        ns=round(s["time"]*1e9)
+        stamp=Time(sec=ns//10**9,nanosec=ns%10**9)
+        self.clock_pub.publish(Clock(clock=stamp))
+        names=s["names"]
+        for topic,pub in self.joints.items():
+            ids=[i for i,n in enumerate(names) if topic.startswith("/deux/") or
+                 (topic.startswith("/arm/") and n.startswith("arm_")) or
+                 (topic.startswith("/mobile/") and n.endswith(("_steer_joint","_drive_joint")))]
+            pub.publish(JointState(header=Header(stamp=stamp),name=[names[i] for i in ids],
+                position=[s["q"][i] for i in ids],velocity=[s["v"][i] for i in ids]))
+        x,y,yaw=s["q"][:3];vx,vy,w=s["v"][:3]
+        od=Odometry(header=Header(stamp=stamp,frame_id="odom"),child_frame_id="base_link")
+        od.pose.pose.position.x=x;od.pose.pose.position.y=y
+        od.pose.pose.orientation.z=math.sin(yaw/2);od.pose.pose.orientation.w=math.cos(yaw/2)
+        od.twist.twist.linear.x=math.cos(yaw)*vx+math.sin(yaw)*vy
+        od.twist.twist.linear.y=-math.sin(yaw)*vx+math.cos(yaw)*vy
+        od.twist.twist.angular.z=w
+        self.odom.publish(od)
+        for side,pub in self.ee.items():
+            msg=PoseStamped(header=Header(stamp=stamp,frame_id="base_link"))
+            p,q=msg.pose.position,msg.pose.orientation
+            p.x,p.y,p.z,q.x,q.y,q.z,q.w=s["ee"][side]
+            pub.publish(msg)
+        for i in cams:
+            name=CAMS[i];header=Header(stamp=stamp,frame_id=name+"_optical")
+            k=s["calibration"][name]
+            self.info[i].publish(CameraInfo(header=header,width=640,height=480,distortion_model="plumb_bob",
+                k=k,d=[0.]*5,r=np.eye(3).ravel().tolist(),p=np.c_[np.reshape(k,(3,3)),np.zeros(3)].ravel().tolist()))
+            if self.rgb[i].get_subscription_count():
+                self.rgb[i].publish(Image(header=header,width=640,height=480,encoding="rgb8",step=1920,
+                    data=(Path(BUFFER)/(name+"rgb")).read_bytes()))
+            if i==0 and self.depth.get_subscription_count():
+                self.depth.publish(Image(header=header,width=640,height=480,encoding="32FC1",step=2560,
+                    data=(Path(BUFFER)/(name+"depth")).read_bytes()))
+
+
+if __name__=="__main__":
+    rclpy.init()
+    node=LiveNode()
+    try: rclpy.spin(node)
+    finally: node.destroy_node()

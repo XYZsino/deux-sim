@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git -C "$here" rev-parse --show-toplevel)
+run="$root/run"
+ref="$here"
+tar -cf - -C "$here" Dockerfile -C "$ref" src/deux_hand_msgs src/deux_lift/deux_lift_controller_interfaces | docker build -t deux-sim-ros:jazzy -
+buffer=$(mktemp -d /dev/shm/deux-live-XXXXXXXX)
+trap 'rm -rf -- "$buffer"' EXIT
+docker run --rm --name deux-sim-ros --network host --ipc host --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-80}" -e DEUX_HOST_DIR="$here" -e DEUX_BUFFER="$buffer" \
+  -v "$here:/bridge:ro" -v "$run:/live:ro" -v "$buffer:$buffer" \
+  -e PYTHONPATH=/wire -v "$root/robosimstudio_real2sim_agent:/wire:ro" \
+  deux-sim-ros:jazzy bash -c 'source /ws/install/setup.bash && exec python3 /bridge/node.py'

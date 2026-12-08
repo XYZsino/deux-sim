@@ -1,0 +1,36 @@
+# DEUX 라이브 GUI와 ROS 2
+
+Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인은 80이다. 같은 장면을 GUI에서 조작하거나 ROS에서 명령을 보낼 수 있다. 시뮬레이션이 일시정지된 동안에는 물리 시간이 진행하지 않는다.
+
+| 방향 | 토픽 | 메시지 |
+|---|---|---|
+| 입력 | /arm/deux_arm_controller/joint_trajectory | trajectory_msgs/msg/JointTrajectory |
+| 입력 | /mobile/cmd_vel | geometry_msgs/msg/Twist |
+| 입력 | /lift/control | deux_lift_controller_interfaces/msg/LiftCommand |
+| 입력 | /hand/{left,right}/cmd | deux_hand_msgs/msg/HandCtlMessage |
+| 출력 | /arm/joint_states, /mobile/joint_states, /deux/joint_states | sensor_msgs/msg/JointState |
+| 출력 | /mobile/deux_mobile_controller/odom | nav_msgs/msg/Odometry |
+| 출력 | /deux/{left,right}/ee_pose | geometry_msgs/msg/PoseStamped, base_link 기준 |
+| 출력 | /camera/image_raw, /wrist_left/image_raw, /wrist_right/image_raw | sensor_msgs/msg/Image, rgb8 |
+| 출력 | /deux/zed2i_left/depth | sensor_msgs/msg/Image, 32FC1, m |
+| 출력 | /camera/info, /wrist_left/camera_info, /wrist_right/camera_info | sensor_msgs/msg/CameraInfo |
+| 출력 | /robot_description, /arm/robot_description, /mobile/robot_description | std_msgs/msg/String, transient local |
+| 출력 | /clock, /deux_sim/tool_status | rosgraph_msgs/msg/Clock, std_msgs/msg/String(JSON) |
+
+관절명은 DEUX 형식(예: arm_l_joint1)이며, 전체 상태에는 베이스·리프트·손가락도 포함된다. 팔은 부분 관절과 여러 위치 waypoint를 지원한다. 시간 기준은 수신 당시 시뮬레이션 시각에 대한 time_from_start이며 선형 보간한다. 위치 궤적 토픽 인터페이스이며 FollowJointTrajectory 액션 서버와 속도·가속도 추종은 구현하지 않았다. 모바일은 동체 좌표계의 x/y/yaw 속도를 평면 베이스 모델에 적용하고 1초 후 타임아웃된다. 리프트는 STOP=0, UP=1, DOWN=2를 사용한다. 손 단독 명령은 참조 레포에서 의미를 확인한 열기 프리셋(action_state=2)을 지원한다. 물체별 닫기는 기존 Pick 서비스의 관절별 파지 자세를 사용한다. 실기 손 드라이버의 모터 ID·제스처 프리셋은 에뮬레이션하지 않는다.
+
+관측 타이머의 목표 주기는 30 Hz이다. 영상은 구독자가 있을 때 렌더링하며 같은 관측의 상태·영상에는 같은 시뮬레이션 시각이 붙는다. 렌더링이나 GUI 부하에 따라 발행률은 달라질 수 있다. 
+
+## 실행
+
+GUI를 실행한 뒤 별도 터미널에서 `./ros2/start`를 실행한다.
+
+```bash
+docker exec -it deux-sim-ros bash
+source /ws/install/setup.bash
+ros2 topic echo /arm/joint_states --once
+ros2 service call /deux_sim/align_pick/right/cola std_srvs/srv/Trigger '{}'
+ros2 topic echo /deux_sim/tool_status --once
+```
+
+Align 성공 후 같은 손·물체의 pick을 호출한다. 서비스의 success는 요청 접수이며 응답 JSON의 serial을 상태 토픽의 last.serial과 맞춰 last.how가 finished인지 확인한다. 서비스 이름은 /deux_sim/{align_pick,pick,align_place,place}/{left,right}/{cola,gopizza}이다. GUI 루틴 실행 중에는 외부 관절 명령을 적용하지 않는다. 외부 제어를 해제하려면 /deux_sim/release_control (std_srvs/srv/Trigger)을 호출한다.

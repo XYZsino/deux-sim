@@ -1,0 +1,48 @@
+{
+  "f": 192.324477979945,
+  "k1": 0.18349666515538438,
+  "video_to_state_offset_s": -0.03333334766327147,
+  "xform": [
+    0,
+    0,
+    0,
+    -0.5627374568921044,
+    -0.4846770245785338,
+    -0.5122346469712681,
+    0.43131241913319246
+  ],
+  "thumb_train_rms_px": 1.4941563632057182,
+  "line_rms_px": [
+    0.7807164915798853,
+    0.7994704424800146,
+    0.5444795927245959
+  ],
+  "camera": "right_hand_grasp",
+  "projection": "r=f*theta*(1+k1*theta^2)",
+  "width": 640,
+  "height": 480,
+  "cx": 320.0,
+  "cy": 240.0,
+  "status": "working ray model installed in main renderer via explicit 90 px pinhole rectification; not full-image calibrated",
+  "selection_reason": "Retain original CAD lens origin; free-offset fit offers little improvement on independent episode",
+  "evidence": [
+    "run/plumb_line/used_edges.png",
+    "run/grasp_tracking/right_joint_radial_fit.json",
+    "run/grasp_tracking/right_radial_episode9_validation.json",
+    "run/grasp_tracking/right_radial_preview.jpg"
+  ],
+  "limitations": [
+    "Straight cylindrical roller silhouette assumption",
+    "Principal point fixed at image centre, square pixels",
+    "Only thumb region validated on episode9; other links and image edges remain unvalidated",
+    "Do not pass radial f directly to a pinhole renderer; rectify references or remap rendered rays"
+  ],
+  "rectified_output": {
+    "fx": 90.0,
+    "fy": 90.0,
+    "cx": 320.0,
+    "cy": 240.0,
+    "width": 640,
+    "height": 480
+  }
+}

@@ -1,0 +1,4 @@
+robosimstudio @ git+https://github.com/robosimstudio/robosimstudio.git@ba3650c4669fffabb7bd52802f4fdf6cdc66cb19
+shapely
+usd-core
+pyglet

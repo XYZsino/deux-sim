@@ -1,0 +1,158 @@
+{
+  "layout": 5,
+  "side": "right",
+  "hand_tag": "우",
+  "object_tag": "고피자",
+  "instruction": "Pick up the pizza with your right hand.",
+  "distances_m": {
+    "gopizza_2": 0.3089090389134498,
+    "gopizza": 1.3402996934662426
+  },
+  "target": "gopizza_2",
+  "lifted": [
+    "gopizza_2"
+  ],
+  "success": true,
+  "lift_m": 0.1013429442138134,
+  "joint_names": [
+    "deux_cafe_base_x",
+    "deux_cafe_base_y",
+    "deux_cafe_base_yaw",
+    "deux_lift_joint",
+    "deux_arm_l_joint1",
+    "deux_arm_l_joint2",
+    "deux_arm_l_joint3",
+    "deux_arm_l_joint4",
+    "deux_arm_l_joint5",
+    "deux_arm_l_joint6",
+    "deux_arm_l_joint7",
+    "deux_left_hand_thumb_joint_1",
+    "deux_left_hand_thumb_joint_2",
+    "deux_left_hand_thumb_joint_3",
+    "deux_left_hand_index_joint_1",
+    "deux_left_hand_index_joint_2",
+    "deux_left_hand_third_joint_1",
+    "deux_left_hand_third_joint_2",
+    "deux_arm_r_joint1",
+    "deux_arm_r_joint2",
+    "deux_arm_r_joint3",
+    "deux_arm_r_joint4",
+    "deux_arm_r_joint5",
+    "deux_arm_r_joint6",
+    "deux_arm_r_joint7",
+    "deux_right_hand_thumb_joint_1",
+    "deux_right_hand_thumb_joint_2",
+    "deux_right_hand_thumb_joint_3",
+    "deux_right_hand_index_joint_1",
+    "deux_right_hand_index_joint_2",
+    "deux_right_hand_third_joint_1",
+    "deux_right_hand_third_joint_2",
+    "deux_front_left_steer_joint",
+    "deux_front_left_drive_joint",
+    "deux_front_right_steer_joint",
+    "deux_front_right_drive_joint",
+    "deux_rear_left_steer_joint",
+    "deux_rear_left_drive_joint",
+    "deux_rear_right_steer_joint",
+    "deux_rear_right_drive_joint"
+  ],
+  "ee_order": [
+    "left",
+    "right"
+  ],
+  "ee_frame": "world",
+  "ee_quaternion": "xyzw",
+  "object_names": [
+    "gopizza_2",
+    "gopizza",
+    "cola",
+    "cola_2"
+  ],
+  "hz": 50,
+  "initial_object_positions": [
+    [
+      5.6470018250765195,
+      -10.56496365964629,
+      1.1101796328457212
+    ],
+    [
+      5.7109142168916405,
+      -9.467451965742232,
+      1.1102456009336266
+    ],
+    [
+      5.701656703435756,
+      -9.779563036077013,
+      1.1099965139758206
+    ],
+    [
+      5.68157295690065,
+      -10.200225196784887,
+      1.1099962978100746
+    ]
+  ],
+  "layout_generation": "uniform shelf position and yaw with footprint and inter-object clearance",
+  "joint_units": "metres for base x/y and lift, radians for all other joints",
+  "action_type": "absolute position targets for joint_names, applied after the row observation",
+  "learning_features": [
+    "joint_q",
+    "ee_pose",
+    "cameras/zed2i_left",
+    "cameras/zed_depth_m",
+    "cameras/left_wrist_rgb",
+    "cameras/right_wrist_rgb",
+    "action"
+  ],
+  "validation_only": [
+    "object_xyz",
+    "contact",
+    "phase",
+    "replay.npz"
+  ],
+  "control_clock": "episode-relative seconds at 50 Hz, before action; index.npz joins the cameras",
+  "collision_links": [],
+  "elbow_spacing_start_m": 0.5368842131347957,
+  "countertop_layout": {
+    "gopizza_2": [
+      0.5869982459813186,
+      -0.5099651609108855,
+      24.638683532787354
+    ],
+    "gopizza": [
+      0.6509153595862406,
+      0.5875478025636305,
+      -4.153275442706505
+    ],
+    "cola": [
+      0.641656702740903,
+      0.27543696366139003,
+      -179.5684658158061
+    ],
+    "cola_2": [
+      0.6215729562653801,
+      -0.14522519485582241,
+      -120.7297021437511
+    ]
+  },
+  "grasp_adjustment": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+  ],
+  "inactive_tcp_excursion_m": 0.00021182694438864953,
+  "layout_seed": 2026121200,
+  "dock_offset_m": [
+    0.004301960043997461,
+    -0.00024010286349327673
+  ],
+  "aligned_base_xy_yaw": [
+    -0.04729282621174897,
+    -0.6050680276048366,
+    0.43002615100404756
+  ],
+  "aligned_lift_m": -0.1,
+  "episode_id": 19,
+  "episode_length": 215,
+  "camera_frames": 43
+}

@@ -1,0 +1,203 @@
+"""DEUX cafe pick and place."""
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+from robosimstudio_studio.routine import hand
+import robosimstudio as rss
+from robosimstudio.core.render.spec import RenderSpec
+from robosimstudio.core.render.finish import Finish
+from robosimstudio_studio.routine import grip, reach, wait
+
+ROOT = Path(__file__).resolve().parent
+ASSETS = ROOT / "assets"
+sys.path.insert(0, str(ROOT))
+from deux_robot import register_deux
+
+physics = replace(rss.MUJOCO_500HZ, use_cuda_graph=False).with_backend(
+    "*", rss.backend("mujoco", use_mujoco_cpu=True, enable_multiccd=True))
+from robosimstudio.core.render.scenery import register_scenery
+
+@register_scenery("cf_pickup_recess")
+def recess_light(kit):
+    from pxr import Gf, UsdGeom, UsdLux
+    lamp = UsdLux.SphereLight.Define(kit.stage,"/root/PickupLight")
+    lamp.CreateRadiusAttr(.20)
+    lamp.CreateIntensityAttr(65000.)
+    UsdGeom.Xformable(lamp).AddTranslateOp().Set(Gf.Vec3d(*station(-1.15,-.55,2.15)))
+
+scene = rss.Scene(cell="void", name="CF tower customer pickup", render=RenderSpec(environment="lab", scenery="cf_pickup_recess"), physics=physics)
+from robosimstudio.robots import get_embodiment, get_gripper, register_gripper
+robot = get_embodiment(register_deux(source_drives=True))
+sys.path.insert(0,str(ROOT))
+import mobile_base, importlib
+importlib.reload(mobile_base)
+from mobile_base import mobile_robot
+(ROOT/"run").mkdir(exist_ok=True)
+robot = mobile_robot(robot,ROOT/"run"/"mobile_deux.urdf")
+zed_focal = 320 / np.tan(np.deg2rad(50))
+scene.add(rss.CameraSpec(name="zed2i_left", parent_frame="zed_left_camera_frame_optical",
+                         xform=(0,0,0,0,0,0,1), width=640,height=480,near=.06,fx=zed_focal,fy=zed_focal))
+right = robot.arms[1]
+hand_spec = get_gripper(right.gripper)
+grasp = replace(hand_spec, name="cf_pickup_right",
+                finger_closed_q=(0.,-1.327,.315,.819,1.543,-1.530,-.122))
+register_gripper(grasp)
+# tower_32 wood opening spans Y 0.99..3.12 m at X -6.03 in the exported meshes.
+# Keep the wall fixtures in the opening and place the handling station at the projecting edge.
+projection = .56
+origin = np.array([6.03-.41-projection, -8-(.99+3.12)/2, .09])
+def station(x,y,z):
+    return tuple(origin+[x,y,z])
+
+# The mirrored elbow axes flex forward with opposite signs.
+arms = [
+    replace(arm, home_q=(0., 0., 0., elbow, 0., 0., 0.),
+            home_gripper_q=(0.,) * len(get_gripper(arm.gripper).finger_names))
+    for arm, elbow in ((robot.arms[0], np.pi / 2), (replace(right, gripper=grasp.name), -np.pi / 2))
+]
+scene.add(rss.robot(replace(robot, arms=tuple(arms)), at=tuple(origin)))
+for filename, color in json.loads((ASSETS / "tower.json").read_text()).items():
+    scene.add(rss.StaticSpec(name=Path(filename).stem, asset=rss.AssetSpec(path=str(ASSETS/filename)),
+                             xform=(0,-8,.09,0,0,1,0), collide=False, color=tuple(color),
+                             finish=Finish(texture=str(ASSETS/"wood_veneer.jpg")) if filename=="tower_32.obj" else None))
+height = 1.02
+cafe = ROOT / "original_view" / "cafe"
+for rgb in json.loads((cafe / "palette.json").read_text()):
+    scene.add(rss.StaticSpec(name="cafe_"+rgb, asset=rss.AssetSpec(path=str(cafe/(rgb+".obj"))),
+                             xform=(*station(projection,0,0),0,0,0,1), collide=False,
+                             finish=Finish(roughness=.12, metallic=.45) if rgb=="365465" else None,
+                             color=tuple(int(rgb[i:i+2],16)/255 for i in (0,2,4))))
+# The flush glass supports both targets. Leave the channel open to its real depth.
+for name, x0, x1, half_y, top in (
+    ("pickup_counter",-.07,.235,1.05,height),("pickup_back",.365,1.23,1.05,height),
+    ("channel_floor",.235,.365,.90,.93),
+):
+    scene.add(rss.slab(name=name,at=station((x0+x1)/2+projection,0,top/2),
+                       half=((x1-x0)/2,half_y,top/2),visible=False))
+for side in (-1,1):
+    scene.add(rss.slab(name=f"channel_end_{side}",at=station(.30+projection,side*.975,height/2),
+                       half=(.065,.075,height/2),visible=False))
+for side, name in ((-1,"right"), (1,"left")):
+    scene.add(rss.slab(name=f"pickup_counter_{name}", at=station(.165+projection,side*1.26,height/2),
+                       half=(.235,.21,height/2), visible=False))
+# Top and underside measured on tower_32, transformed by the tower's world pose.
+table_xy = np.array([2.6781,-8.0252])
+table_top = .83
+scene.add(rss.slab(name="cafe_table",at=(*table_xy,table_top-.02),half=(1.25,.475,.02),visible=False))
+from cafe_navigation import configure, furniture
+dock_yaw=np.deg2rad(120)
+route, obstacle_bounds=configure(scene,origin,(4.12,-8.93))
+
+# Only the 35 mm top projects into the customer aisle.
+scene.add(rss.slab(name="counter_front_lip",at=station(projection-.11,0,height-.0175),
+                   half=(.04,1.47,.0175),visible=False))
+order = json.loads((ROOT/"order.json").read_text())
+tray=order.get("tray")
+if tray:
+    tray_center=np.array(tray[:2])
+    tray_rotation=Rotation.from_euler("z",tray[2],degrees=True)
+    for name,x,y,z,hx,hy,hz in [
+        ("tray_floor",0,0,.002,.15,.10,.002),
+        ("tray_left",0,.0985,.008,.15,.0015,.004),
+        ("tray_right",0,-.0985,.008,.15,.0015,.004),
+        ("tray_end",.1485,0,.008,.0015,.097,.004),
+        ("tray_front",-.1485,0,.008,.0015,.097,.004),
+    ]:
+        pos=np.r_[tray_center,table_top]+tray_rotation.apply([x,y,z])
+        scene.add(rss.slab(name=name,at=(*pos,*tray_rotation.as_quat()),half=(hx,hy,hz),
+                           color=(.50,.33,.18)))
+kinds = {item["id"]: item["kind"] for item in order["items"]}
+for item in order["items"]:
+    bag = item["kind"] == "breadbag"
+    if item["kind"] == "cola":
+        can = ASSETS / "coca_cola_355ml"
+        scene.add(rss.body(name=item["id"], at=tuple(item["pose"][:3]), quat=tuple(item["pose"][3:]),
+                           asset=rss.AssetSpec(path=str(can/"coca_cola.obj"), texture=str(can/"material_0.png")),
+                           mass=.37, friction=.8))
+        continue
+    if item["kind"] == "gopizza":
+        package = ASSETS / "gopizza_cheese"
+        scene.add(rss.body(name=item["id"], at=tuple(item["pose"][:3]), quat=tuple(item["pose"][3:]),
+                           asset=rss.AssetSpec(path=str(package/"gopizza.obj"), texture=str(package/"material_0.png"),
+                                               collision_paths=tuple(map(str,sorted(package.glob("collision_*.obj"))))),
+                           mass=.09, friction=.8))
+        continue
+    raise ValueError(item["kind"])
+scene.add(rss.CameraSpec(name="pickup", eye=station(-2.30,-1.0,1.80), look_at=station(.88,.10,1.23),
+                         up=(0,0,1), width=800,height=600,fov_y=58))
+
+scene.add(rss.CameraSpec(name="counter_detail", eye=station(-1.05,2.22,1.74),look_at=station(.72,-.12,1.23),
+                         up=(0,0,1),width=900,height=680,fov_y=60))
+scene.add(rss.CameraSpec(name="cafe_delivery",eye=(1.3,-11.3,2.78),look_at=(2.75,-8.32,.91),
+                         up=(0,0,1),width=900,height=680,fov_y=58))
+scene.add(rss.CameraSpec(name="tower_overview", eye=(90,-110,75), look_at=(18,0,8),
+                         up=(0,0,1), width=1000,height=700,fov_y=54,far=350.0))
+
+def hand_contacts(sim):
+    solver = sim.pipeline.solver
+    result = {"left": set(), "right": set()}
+    for contact in solver.mj_data.contact:
+        if contact.dist > 0:
+            continue
+        a,b = [solver.mj_model.body(int(solver.mj_model.geom_bodyid[i])).name for i in contact.geom]
+        for item, link in ((a,b),(b,a)):
+            for side in result:
+                if item in kinds and link.startswith(f"deux_{side}_hand_"):
+                    result[side].add(item)
+    return {side:sorted(items) for side,items in result.items()}
+
+from camera_models import left_grasp_rectified_spec, right_grasp_rectified_spec
+for side, calibrate in (("left", left_grasp_rectified_spec), ("right", right_grasp_rectified_spec)):
+    scene.add(calibrate(rss.CameraSpec(name=f"{side}_wrist_rgb", width=640, height=480,
+        parent_frame=f"{side}_hand_cam_0_pose", near=.001)))
+
+def revised_pick(folder):
+    def play(sim,session):
+        import mujoco
+        solver=sim.pipeline.solver
+        m,d=solver.mj_model,solver.mj_data
+        meta=json.loads((folder/"meta.json").read_text())
+        with np.load(folder/"steps.npz") as steps:
+            actions=steps["action"]
+        with np.load(folder/"replay.npz") as replay:
+            # Set the settled initial state once; every subsequent state comes from contact dynamics.
+            d.qpos[:]=replay["qpos"][0]
+            d.qvel[:]=replay["qvel"][0]
+        d.qacc_warmstart[:]=0
+        d.ctrl[:]=actions[0]
+        mujoco.mj_forward(m,d)
+        solver._update_newton_state(sim.model,sim.state,d,sim.state)
+        dofs=sim.model.joint_qd_start.numpy()[[sim.model.joint_label.index("deux/"+n.removeprefix("deux_")) for n in meta["joint_names"]]]
+        interval=solver.update_data_interval
+        panels=list(session.arms.values())
+        suspended=[p.suspended for p in panels]
+        try:
+            solver.update_data_interval=0
+            for p in panels:p.suspended=True
+            ctrl=sim.pipeline.control.joint_target_q
+            values=ctrl.numpy()
+            for action in actions:
+                values[dofs]=action
+                ctrl.assign(values)
+                yield
+            name=meta["target"]
+            rise=d.body(name).xpos[2]-meta["initial_object_positions"][meta["object_names"].index(name)][2]
+            if rise<.045 or name not in hand_contacts(sim)[meta["side"]]:
+                raise RuntimeError(f"Live grip check failed for {name}: {rise:.3f} m")
+        finally:
+            solver.update_data_interval=interval
+            for p,prior in zip(panels,suspended):
+                p.aim(*hand(session,p.name),moving=False)
+                p.suspended=prior
+    return play
+
+routines = {str(f.parent.relative_to(ROOT/"layouts")): revised_pick(f.parent)
+            for f in sorted((ROOT/"layouts").glob("*/*/meta.json"))}
+
+import pick_tools, place_tools
+routines.update(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts))
+routines.update(place_tools.install(origin, route, tray, hand_contacts))

@@ -1,0 +1,3 @@
+float32[] f1
+float32[] f2
+float32[] f3

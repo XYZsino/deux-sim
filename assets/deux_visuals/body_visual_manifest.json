@@ -1,0 +1,242 @@
+[
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/base_link.stl",
+    "source_sha256": "3bb2098d8cfa404ff2fe3353322d7e0aa5459aac4c80ad3bbee6f1298e5734de",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__base_link.stl",
+    "reduced_sha256": "dfeb4d6b5f0ed32e9e32108b5b404dbfc020bcb76eb7608c08dae0a60388ae83",
+    "source_faces": 266132,
+    "reduced_faces": 11924,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/base_link.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/front_left_drive.stl",
+    "source_sha256": "d096eca9a80213723b9bcd6302565101f0c64ac9479ef7cdc5bd37685f8343e2",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__front_left_drive.stl",
+    "reduced_sha256": "72208e9ff8c6cb98dac6010f845540c5ca3d3f7c8e108fb7ea0e16a9d261841c",
+    "source_faces": 9236,
+    "reduced_faces": 9236,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/front_left_drive.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/front_left_steer.stl",
+    "source_sha256": "fc17c0630b1ed5d3ef29faadc80ac3e76d9dd876534a6a0fbe42fc3b1b2ef177",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__front_left_steer.stl",
+    "reduced_sha256": "5029f38bb0972526e4f69494309c9b2d450b4fbb3f18181d11c3f7b6c3f9f14d",
+    "source_faces": 19758,
+    "reduced_faces": 10968,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/front_left_steer.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/front_right_drive.stl",
+    "source_sha256": "0b1f37e4483278907c407b9d27239f806865e1c66b599b3d7e659d7b94429418",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__front_right_drive.stl",
+    "reduced_sha256": "eb12c0b9725ab0e4b5422c4b4cce1d07204a83a284ec6588d7ae8e25d22769b7",
+    "source_faces": 9236,
+    "reduced_faces": 9236,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/front_right_drive.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/front_right_steer.stl",
+    "source_sha256": "3cd73004e7f3b8eaaa86296f902d8272ff914aefc9612f8af135650282753679",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__front_right_steer.stl",
+    "reduced_sha256": "32286d30c6dfd872aa4bfbb4bf5c921806cc9db3600e5b436e87a5431c5fb311",
+    "source_faces": 19758,
+    "reduced_faces": 10966,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/front_right_steer.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_1.stl",
+    "source_sha256": "b6c39c79f727abd49f817c5bca4e31b5adb4140715be39b3bc24bdb40507f1f8",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_1.stl",
+    "reduced_sha256": "b0775da7f08853a55083c4cc35226b33cd05c1bde285e4a03f135bef33b6a5fb",
+    "source_faces": 19342,
+    "reduced_faces": 10936,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_1.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_2.stl",
+    "source_sha256": "412b69cec6a6f45e5c2b18ec840f26ba8a238fe28ca4a8e5631f4df6876ab84d",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_2.stl",
+    "reduced_sha256": "f51594156a8852da89f26180126189b4de4737ff0082c9720029638ca94dd192",
+    "source_faces": 21434,
+    "reduced_faces": 10436,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_2.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_3.stl",
+    "source_sha256": "214b16e3bda89324a480403ff92ce68bee1b8319306bf4d6b8c5000ed884b1a0",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_3.stl",
+    "reduced_sha256": "7032f9a2172cefc38acb6616b1789cd363ad1b21d8ef85adff03ef92bc286bc7",
+    "source_faces": 26682,
+    "reduced_faces": 11458,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_3.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_4.stl",
+    "source_sha256": "20be5a7b8bae7ce15c2b4defcfc156c34ffd42d88d5b695236afa806f857fa13",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_4.stl",
+    "reduced_sha256": "7e23b473a9a468b98bca5f3503481a0d6d512fac6902a68afd3f76b0c866af5a",
+    "source_faces": 26050,
+    "reduced_faces": 9582,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_4.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_5.stl",
+    "source_sha256": "76f2efc9abd47ecf5f91ab0f65583d6836f9bd93cfed0eb4a855d8146ce20a20",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_5.stl",
+    "reduced_sha256": "579bf25efbb144f19d258601169ab15bd1d108526ea78d91644597ed93d60295",
+    "source_faces": 10554,
+    "reduced_faces": 10554,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_5.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_6.stl",
+    "source_sha256": "5b4535b791ae935b2026b116bf80d8b3d6c24e74cd0764e81ca25e7245ed119f",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_6.stl",
+    "reduced_sha256": "6de32db5e4d543c12262f870665176c1193401f63bd0a71d4f1edd40cdb73ed7",
+    "source_faces": 12004,
+    "reduced_faces": 11984,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_6.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/left_arm_7.stl",
+    "source_sha256": "829de1e638886cb18e6b47890519ab71e161613d839c44d0bb14cf4eeb7aa084",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__left_arm_7.stl",
+    "reduced_sha256": "9630494378a70d402569095e584ad3f6ba4f9d26278a166d5613bbd83fa07d52",
+    "source_faces": 8182,
+    "reduced_faces": 8182,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/left_arm_7.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/lift.stl",
+    "source_sha256": "80fb0c0112c0d8afc693f67a47a6f2e03e8b673927c9e9a6abfad95291b970e2",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__lift.stl",
+    "reduced_sha256": "113007f15bbf4f52f8e1fb1f0a185d7e5b06c1b076316f193bf54b10c770ceba",
+    "source_faces": 52798,
+    "reduced_faces": 9514,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/lift.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/rear_left_drive.stl",
+    "source_sha256": "223620f9a910f12463421ce110def8bbfaede1e95ee35fc73a7722e67e148359",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__rear_left_drive.stl",
+    "reduced_sha256": "5654c1244a726f6706cd5b64ad31c4584b0a77b253b544bf9f3d8c126b9d99b8",
+    "source_faces": 9236,
+    "reduced_faces": 9236,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/rear_left_drive.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/rear_left_steer.stl",
+    "source_sha256": "144288a21b67cfcf079f6617d7f99f472ef101df7b636594e6d534c2110bd7e2",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__rear_left_steer.stl",
+    "reduced_sha256": "4c1b3ace2841157cf3326f2d38468c05cea692083b48343bb2430f50b2b380c1",
+    "source_faces": 19758,
+    "reduced_faces": 10968,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/rear_left_steer.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/rear_right_drive.stl",
+    "source_sha256": "6db8f9e0defef0fe1ce632a771d3e32128bcdbeda94c5d9cf6d10bb3b3f42a78",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__rear_right_drive.stl",
+    "reduced_sha256": "47cd59b3f1be64643d2e4f68874728bc7755029b23f49396579629191aa03fa5",
+    "source_faces": 9236,
+    "reduced_faces": 9236,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/rear_right_drive.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/rear_right_steer.stl",
+    "source_sha256": "56cb1a20a8133f29f43308ffac4ed3200e7329bc4be88ab886ea45e366b9317c",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__rear_right_steer.stl",
+    "reduced_sha256": "0681354f3f12512461154d12eee77db88fe441e9ea254c02c0483b3ca0d84bc4",
+    "source_faces": 19758,
+    "reduced_faces": 10966,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/rear_right_steer.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_1.stl",
+    "source_sha256": "678fa37e0d879a179f6ae6ed4d93f3a6b75540da0d4813ed2ab1b981a809bfe6",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_1.stl",
+    "reduced_sha256": "b70dc8bbd1ded0025adc860a4229257357e65c4d02228d10e5e549d16d64fa05",
+    "source_faces": 19342,
+    "reduced_faces": 10952,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_1.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_2.stl",
+    "source_sha256": "f577787fe195640394ccb09e71461850ecb7863a6b0aebb83aa73da19582a835",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_2.stl",
+    "reduced_sha256": "e9f87d5455cb9bef5bec30dfa8c8bc362772125d512e593eb933afdd3a5a0695",
+    "source_faces": 21434,
+    "reduced_faces": 10436,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_2.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_3.stl",
+    "source_sha256": "027ca5adb7e9040417294eb2b4d826ac17631fd1c2836100115dd127dbbe24bf",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_3.stl",
+    "reduced_sha256": "1bf1d3e3c6322abd1dbc2c845a5e65fe9acfeab039a6a912dea792be8d755ea2",
+    "source_faces": 26682,
+    "reduced_faces": 11830,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_3.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_4.stl",
+    "source_sha256": "b671fdd58fb62a73bb0f33ec74ed97600217bd73a07113e064cd13969434c9c3",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_4.stl",
+    "reduced_sha256": "1ad9e6d01cb3b7321a72ee7f94012c3301473c4d78131d6b2c1fbfb9b92eb934",
+    "source_faces": 26076,
+    "reduced_faces": 9720,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_4.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_5.stl",
+    "source_sha256": "f118f3306091dbf2c212e94221d941727429bbde4a82ee837ad2f9c036aba608",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_5.stl",
+    "reduced_sha256": "71f6e0aa50eaa9ca13d671a95ccad89bb0ee9c676c0e99b3cf1710176fc2031c",
+    "source_faces": 10554,
+    "reduced_faces": 10554,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_5.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_6.stl",
+    "source_sha256": "31ff7ede7043575f911bde8027ae8e6f8ca143977c8f11e45c8370275409d145",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_6.stl",
+    "reduced_sha256": "7bc7ce3c1f523de94cf49f7a8647b2ea9226897d2ef2f2114d1a325709cfd15f",
+    "source_faces": 11996,
+    "reduced_faces": 11996,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_6.stl"
+  },
+  {
+    "source": "/home/xyz-ai/git/DEUX/src/deux_description/meshes/common/deux_body/right_arm_7.stl",
+    "source_sha256": "a93b2dfc77ae9287aad664d46bcae2af0df5278b844595d3f44b7af8b43d5def",
+    "reduced": "/home/xyz-ai/git/DEUX_mujoco/assets/meshes/deux_body__right_arm_7.stl",
+    "reduced_sha256": "a69dffc1a4ed5767573e2f18626fc1b32396d23ee19504ca294cd3bb595d7616",
+    "source_faces": 8182,
+    "reduced_faces": 8182,
+    "reproduces_source_decimation": true,
+    "portable_source": "assets/deux_visuals/body/right_arm_7.stl"
+  }
+]

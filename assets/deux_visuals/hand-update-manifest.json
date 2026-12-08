@@ -1,0 +1,153 @@
+{
+  "source_repository": "/home/xyz-ai/git/DEUX_INTEGRATION/deux_description",
+  "source_commit": "1f073aea0acc55c17b9e55c031762a93a5aac7e8",
+  "urdf_sha256": "4a5e398ba322cc3c2d72301ced5b1081e577938aff80abb4260687ae95b8694d",
+  "meshes": [
+    {
+      "source": "meshes/common/left_hand/base_link.stl",
+      "destination": "assets/meshes/left_hand__base_link.stl",
+      "source_sha256": "f17d156c8bc3aacd08bb514a771e263d72d860870d8af9530bf3624270b13530",
+      "previous_sha256": "01bb3cd1ec3dcad2cffe34394dbe90b9b8cb5bfe13ddd8906b652cb7eb2d8fe5",
+      "sha256": "6c5afbe0a0c4337bb48480fdd6c904d73d13f6bc94b2ff3886832aee6fe597d2",
+      "source_faces": 143849,
+      "faces": 10474
+    },
+    {
+      "source": "meshes/common/left_hand/left_index_1.stl",
+      "destination": "assets/meshes/left_hand__left_index_1.stl",
+      "source_sha256": "f388dded068230dc13ae6a8c634e250e24bc20847a66c30e7907b96d2027bf63",
+      "previous_sha256": "c68975d4bd377072c0164687de5c10d79f641a57e8e779025dc2e6ba74f775c1",
+      "sha256": "edf729fb4706570d5f33428664a02ceec52218eb656e22a57fbe60a76b6cb2d2",
+      "source_faces": 21484,
+      "faces": 11106
+    },
+    {
+      "source": "meshes/common/left_hand/left_index_2.stl",
+      "destination": "assets/meshes/left_hand__left_index_2.stl",
+      "source_sha256": "ac36ae9cf960bd89ca91ad786660b75786238f2c6863fa732e0f6d35a33c29e8",
+      "previous_sha256": "3890c9c02e9e11a0c5e702542a4dc0685bbb79f5727108179902c8c3a6641ffe",
+      "sha256": "db8a7bd01a666388a4324118d2ec13903b48ac3a8bc01371787610fb1a0c02c7",
+      "source_faces": 24424,
+      "faces": 8628
+    },
+    {
+      "source": "meshes/common/left_hand/left_third_1.stl",
+      "destination": "assets/meshes/left_hand__left_third_1.stl",
+      "source_sha256": "909c3ef7a7f216f92d9d1c5181e67aa7cca6f8bc636ce6e7161738629829955a",
+      "previous_sha256": "3d492132d0ede4fed739f8d4a922a67f7daed368c1fa58d681fbd8f20c423d86",
+      "sha256": "a278c5d69dbb6a2134298d5a9b2774bf721bbde10d74ea0119d1d08e44164459",
+      "source_faces": 23400,
+      "faces": 10076
+    },
+    {
+      "source": "meshes/common/left_hand/left_third_2.stl",
+      "destination": "assets/meshes/left_hand__left_third_2.stl",
+      "source_sha256": "d81dc9bec601db687e65adcb9f3f176d67192830c6e1df849969157f6fccb031",
+      "previous_sha256": "082f7e1c440e2061b9bd49e84c693fbcb66cb6e12cd4bd0e9e4978f40baa2532",
+      "sha256": "41c84503731b0430101d46b635b91b1e78d4c1b0ec39e1a2ada4a7d54dc40861",
+      "source_faces": 22276,
+      "faces": 10384
+    },
+    {
+      "source": "meshes/common/left_hand/left_thumb_1.stl",
+      "destination": "assets/meshes/left_hand__left_thumb_1.stl",
+      "source_sha256": "beea692b592a546c08aa40d75b37b7569e8b75c3f8e5156429519ba709e01067",
+      "previous_sha256": "88b2ada256835a0c0fb7f5793dbbb3babf34b348786e671dda5e055a2b1877ee",
+      "sha256": "3e4ce230ce262830cda2387fca28d148d767705acc8ccb81eed7da9c57e0587a",
+      "source_faces": 17340,
+      "faces": 10796
+    },
+    {
+      "source": "meshes/common/left_hand/left_thumb_2.stl",
+      "destination": "assets/meshes/left_hand__left_thumb_2.stl",
+      "source_sha256": "322d9adba777107291ce9ffb5fa241364f6307d1fe8aa4516bc7f644cf46c216",
+      "previous_sha256": "68faf8a79e6aa864aac556bad70679f82bbf66eafd2590b6ba213dfde45e2bb6",
+      "sha256": "31b825556c54af76d3de58677ebfc3d1570909008f4506ba23601b7f244fb2d3",
+      "source_faces": 20126,
+      "faces": 11176
+    },
+    {
+      "source": "meshes/common/left_hand/left_thumb_3.stl",
+      "destination": "assets/meshes/left_hand__left_thumb_3.stl",
+      "source_sha256": "57ac92db1ad1fef02ee1d22ab17e6185e25f26605f078d2803b8be4e3ca21f47",
+      "previous_sha256": "0e572e8d02461207f9cb999995610801c90b778bfd8ab3a453cae98331271285",
+      "sha256": "3a502d5c0d9f144b568566da714c6f61deae185966ae6a07959ca989edf7e7bd",
+      "source_faces": 30770,
+      "faces": 7706
+    },
+    {
+      "source": "meshes/common/right_hand/base_link.stl",
+      "destination": "assets/meshes/right_hand__base_link.stl",
+      "source_sha256": "2cb38d9f7755c83dc4ff4e6dcd7836565d14fe6926ad6fdf9f2876a57450dd5f",
+      "previous_sha256": "e48303dddaae7df43808c60e078462f6f10b85a75245704ff21e2a8918462648",
+      "sha256": "b3d69f1c550629e3d079c0710010eab24e9ebfaa8fc5414396f1abe10ccfbc96",
+      "source_faces": 143855,
+      "faces": 10160
+    },
+    {
+      "source": "meshes/common/right_hand/right_index_1.stl",
+      "destination": "assets/meshes/right_hand__right_index_1.stl",
+      "source_sha256": "ba01a7d05212302a1346a6a7f1bcbcca9a756692def9ec20529bd59265ccb8da",
+      "previous_sha256": "68d2cd91559652d00f332c829600816913dddd5b8f0917293d229a5083d3714f",
+      "sha256": "3dd2977c90323551091a6c2c4ee586dcf3565b30b697ae2f29b4cadad7531c53",
+      "source_faces": 21484,
+      "faces": 10942
+    },
+    {
+      "source": "meshes/common/right_hand/right_index_2.stl",
+      "destination": "assets/meshes/right_hand__right_index_2.stl",
+      "source_sha256": "d07ffcad6cdd2b77313f537f3d9e7173a1aca45e7713dd52f640721b8606c53d",
+      "previous_sha256": "022af3897b0b7b5ba8319d4835a872b4c66f87dad9d91b54454b884d1ec41d20",
+      "sha256": "4a022d5675be6810a7d250cae2769278ea571251d452f1a74c72653b2dfcec18",
+      "source_faces": 27514,
+      "faces": 8644
+    },
+    {
+      "source": "meshes/common/right_hand/right_third_1.stl",
+      "destination": "assets/meshes/right_hand__right_third_1.stl",
+      "source_sha256": "d8004873b19bff4f1e242ea2f3de2e9d624946fdcd089c2947f12ebd0cffc8ce",
+      "previous_sha256": "cc1c849ca6a5040b6aa90cdbc12db66c2d9e9c0ec74c3edbdd808aaaf238ecc8",
+      "sha256": "b8a20a400a556b0dc32a910c4e8f0e6dbe2e40f6dc14c1cb1793a0dd7a3c3daf",
+      "source_faces": 23400,
+      "faces": 10076
+    },
+    {
+      "source": "meshes/common/right_hand/right_third_2.stl",
+      "destination": "assets/meshes/right_hand__right_third_2.stl",
+      "source_sha256": "c3d889f045ce17927c42a5f6ed0deb27d3a3cb706d5f5921d448ab9e28fc2fa5",
+      "previous_sha256": "44b3f9c4b07d3a17e029bee168b53049002326559bd24d93f4f8f5f828822845",
+      "sha256": "c90448523d7bbed7b6208860958435e967df65bc9cd654027c235c90f5e0f83f",
+      "source_faces": 22276,
+      "faces": 10386
+    },
+    {
+      "source": "meshes/common/right_hand/right_thumb_1.stl",
+      "destination": "assets/meshes/right_hand__right_thumb_1.stl",
+      "source_sha256": "e208162fcc02b5ace6cd47562264fcba1aa21e3b6671680410219545806fd7d1",
+      "previous_sha256": "c7dbfc5a85f1288a308b03c7fd1e4e90e738380921a6afce45e5fa5ea2715180",
+      "sha256": "647a6b7989076d515e17785af6fe35a93e962b299bb0040e63f75d51d39495a0",
+      "source_faces": 17340,
+      "faces": 10766
+    },
+    {
+      "source": "meshes/common/right_hand/right_thumb_2.stl",
+      "destination": "assets/meshes/right_hand__right_thumb_2.stl",
+      "source_sha256": "15f5fa8f818916f381134bea92a2182f5635d63d45c65c2c0bcccfc7ccda0d50",
+      "previous_sha256": "7e896966cb0a3b6919e18ac68b8a3f27fcacaf9526cf4f2bd3074f217ba9c81d",
+      "sha256": "9127ad8a477e7e98796a270ad1d834745063d4a4c393bda37fc9de4c53884957",
+      "source_faces": 20126,
+      "faces": 11256
+    },
+    {
+      "source": "meshes/common/right_hand/right_thumb_3.stl",
+      "destination": "assets/meshes/right_hand__right_thumb_3.stl",
+      "source_sha256": "397e003e5a4ef57f18ba870f904882518bd5b280894ee0296be7414e85289975",
+      "previous_sha256": "47616792884a3494faf4122426d12ddc725663e1b29215769382c7782c5db1ea",
+      "sha256": "0b0bf3ac7656e14d3e1e5d35a7fab0d49e2f5bb22ade5ae4dd161b9a79149bdc",
+      "source_faces": 30764,
+      "faces": 7614
+    }
+  ],
+  "backup": "/home/xyz-ai/git/DEUX_mujoco/outputs/reader-pick/hand-v11-update/before",
+  "decimation": "sim/prep_meshes.py vertex clustering, target 12000 faces"
+}

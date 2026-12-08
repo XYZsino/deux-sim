@@ -45,3 +45,19 @@ ROS_DOMAIN_ID=80 ros2 bag record -s mcap -o deux_pick \
   /camera/image_raw /deux/zed2i_left/depth /wrist_left/image_raw /wrist_right/image_raw \
   /camera/info /wrist_left/camera_info /wrist_right/camera_info /deux_sim/tool_status
 ```
+
+### 에이전트의 전체 계획 실행
+
+에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 기존 도구 서비스에서 `/deux_sim/`을 뺀 이름이다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
+
+```bash
+docker exec -it deux-sim-ros bash
+source /ws/install/setup.bash
+ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
+  "{plan_id: order-001, steps: [align_pick/right/cola, pick/right/cola, align_place/right/cola, place/right/cola]}"
+ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
+```
+
+서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 running, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
+
+실행 중 새 계획을 제출하면 busy로 거절된다. 같은 ID와 같은 단계 목록을 재전송하면 중복 실행하지 않는다. ID 기록은 현재 시뮬레이터 프로세스 수명 동안 유지된다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.

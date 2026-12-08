@@ -21,6 +21,8 @@ uv pip install -r requirements.txt
 3. 같은 손과 물체의 Place 정렬을 실행한 뒤 Place를 실행한다.
 4. 수집된 초기 상태에서 직접 시연을 재생하려면 Run layout에서 레이아웃과 동작을 선택한다.
 
+에이전트는 ROS 2 서비스 `/deux_sim/submit_plan`으로 순서가 정해진 전체 계획을 제출할 수 있다. 실행기는 각 도구의 성공을 확인한 뒤 다음 단계를 시작한다. [계획 제출 예시와 상태 메시지](ros2/README.md#에이전트의-전체-계획-실행)
+
 ## 구성
 
 - `scene.py`, `order.json`, `assets/`, `ref/`는 장면, 초기 배치, 로봇 모델과 카메라 보정값이다.

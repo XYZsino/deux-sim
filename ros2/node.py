@@ -20,6 +20,8 @@ from deux_hand_msgs.msg import HandCtlMessage
 from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
+from deux_sim_msgs.srv import SubmitPlan
+from plan_executor import TOOLS
 
 CAMS=("zed2i_left","left_wrist_rgb","right_wrist_rgb")
 PREFIX=("/camera","/wrist_left","/wrist_right")
@@ -36,14 +38,11 @@ class LiveNode(Node):
         for topic in ("/robot_description","/arm/robot_description","/mobile/robot_description"):
             self.create_publisher(String,topic,durable).publish(description)
         self.tool_status=self.create_publisher(String,"/deux_sim/tool_status",10)
-        for side in ("left","right"):
-            for kind,word in (("cola","coke"),("gopizza","pizza")):
-                for action,phrase in (("pick",f"Pick up the {word} with your {side} hand."),
-                                      ("place",f"Place the {word} on the tray with your {side} hand.")):
-                    for prefix in ("","align_"):
-                        name=("Align: " if prefix else "")+phrase
-                        self.create_service(Trigger,f"/deux_sim/{prefix}{action}/{side}/{kind}",
-                                            self.tool_callback(name))
+        self.plan_pub = self.create_publisher(String, "/deux_sim/plan_status", durable)
+        self.previous_plan = None
+        self.create_service(SubmitPlan, "/deux_sim/submit_plan", self.submit_plan)
+        for path, name in TOOLS.items():
+            self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(name))
         self.last_warning=0
         self.clock_pub=self.create_publisher(Clock,"/clock",10)
         self.joints={k:self.create_publisher(JointState,k,10) for k in
@@ -60,6 +59,18 @@ class LiveNode(Node):
             self.create_subscription(HandCtlMessage,f"/hand/{side}/cmd",lambda m,s=side:self.hand(s,m),10)
         self.create_service(Trigger,"/deux_sim/release_control",self.release)
         self.create_timer(1/30,self.tick)
+
+    def submit_plan(self, req, res):
+        code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
+                f"import plan_executor; print(json.dumps(plan_executor.submit(live,{req.plan_id!r},{list(req.steps)!r})))")
+        try:
+            reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code), timeout=5)
+            if not reply["ok"]:
+                raise RuntimeError(reply["error"])
+            res.accepted, res.message = json.loads(reply["stdout"])
+        except Exception as exc:
+            res.message = str(exc)
+        return res
 
     def tool_callback(self,name):
         def start(req,res):
@@ -101,7 +112,7 @@ class LiveNode(Node):
         commands=list(self.pending.items())
         self.pending.clear()
         code=(f'import sys,json; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
-              f'import deux_sim_io; print(json.dumps(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r})))')
+              f'import deux_sim_io,plan_executor; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r}),plan=plan_executor.status(live))))')
         try:
             reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code=code),timeout=8)
             if not reply["ok"]:raise RuntimeError(reply["error"])
@@ -113,6 +124,9 @@ class LiveNode(Node):
                 self.last_warning=time.monotonic()
 
     def publish_sample(self,s,cams):
+        if s["plan"] != self.previous_plan:
+            self.plan_pub.publish(String(data=json.dumps(s["plan"])))
+            self.previous_plan = s["plan"]
         self.tool_status.publish(String(data=json.dumps(s["tool"])))
         for err in s["errors"]: self.get_logger().warning(err)
         ns=round(s["time"]*1e9)

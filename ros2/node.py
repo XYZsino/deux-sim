@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import time
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 import rclpy
@@ -25,6 +26,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
 from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool
 from deux_sim_msgs.srv import CloseGripper, ExecuteTrajectory, LocalizeObject, MoveToPose, PlanMotion, SolveIK
+from deux_sim_msgs.srv import GetCctv
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
 from tool_catalog import TOOLS
@@ -49,6 +51,7 @@ class LiveNode(Node):
         self.create_service(SubmitPlan, "/deux_sim/submit_plan", self.submit_plan)
         self.pending_tool = None
         group = ReentrantCallbackGroup()
+        self.create_service(GetCctv, "/deux_sim/get_cctv", self.get_cctv, callback_group=group)
         for action in sorted({tool.action for tool in TOOLS.values()}):
             service_type = Grasp if action == "grasp" else Tool
             self.create_service(service_type, "/deux_sim/" + action,
@@ -134,6 +137,26 @@ class LiveNode(Node):
             self.pending_tool = None
         res.success = result["how"] == "finished"
         res.message = result.get("error") or result["how"]
+
+    def get_cctv(self, req, res):
+        try:
+            with NamedTemporaryFile(dir=BUFFER) as frame:
+                code = (f"_frame = get_cctv(); _frame.tofile({frame.name!r}); "
+                        "print(_frame.shape[0], _frame.shape[1], round(sim.time*1e9))")
+                reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code), timeout=30)
+                if not reply["ok"]:
+                    raise RuntimeError(reply["error"])
+                height, width, ns = map(int, reply["stdout"].strip().splitlines()[-1].split())
+                pixels = frame.read()
+            if len(pixels) != width * height * 3:
+                raise ValueError("Incomplete CCTV frame")
+            stamp = Time(sec=ns//10**9, nanosec=ns%10**9)
+            res.image = Image(header=Header(stamp=stamp, frame_id="cctv_optical"), height=height,
+                              width=width, encoding="rgb8", step=width*3, data=pixels)
+            res.success = True
+        except Exception as exc:
+            res.message = str(exc)
+        return res
 
     async def manipulation(self, action, req, res):
         try:

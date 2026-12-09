@@ -194,3 +194,11 @@ docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -'
 ```
 
 첫 검사는 네 개별 서비스의 완료 응답을 확인한다. 두 번째 검사는 복합 집기의 완료와 잘못된 손 이름, 실행 중 다른 요청, 물체를 쥔 상태의 재집기가 거부되는지 확인한다. 두 스크립트는 성공 시 종료 코드 0을 반환한다. [손·물체별 검증 결과](../README.md#시뮬레이션-검증-결과)
+
+### 고정 CCTV
+
+GUI의 **Cameras → cctv → Look through**에서 선반·로봇·트레이를 함께 보는 고정 시점을 선택한다.
+`/deux_sim/get_cctv` (`deux_sim_msgs/srv/GetCctv`)는 빈 요청을 받아 호출 시점의
+`sensor_msgs/Image`를 반환한다. 응답의 `success`를 확인한 뒤 `image`를 읽는다.
+영상은 922×960 RGB8이며 헤더에는 시뮬레이션 시각과 `cctv_optical` 프레임 ID가 들어 있다.
+시뮬레이터의 eval에서도 `get_cctv()`로 같은 고정 카메라의 RGB 배열을 읽을 수 있다.

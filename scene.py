@@ -132,6 +132,20 @@ scene.add(rss.CameraSpec(name="pickup", eye=station(-2.30,-1.0,1.80), look_at=st
 
 scene.add(rss.CameraSpec(name="counter_detail", eye=station(-1.05,2.22,1.74),look_at=station(.72,-.12,1.23),
                          up=(0,0,1),width=900,height=680,fov_y=60))
+# Fixed free-view pose from the operator's café overview, with the same vertical FOV and aspect.
+scene.add(rss.CameraSpec(name="cctv", eye=(2.804109, -5.574403, 3.467815),
+                         look_at=(5.255125, -10.120180, .353769), up=(0, 0, 1),
+                         width=922, height=960, fov_y=45))
+
+def get_cctv():
+    """Read one RGB frame from the fixed CCTV in the current live simulation."""
+    camera = sim._camera_for("cctv")
+    renderer = sim.make_renderer("tiled", cameras=[camera], channels=["rgb"])
+    try:
+        return np.ascontiguousarray(renderer.render(sim.state)["cctv"]["rgb"][:, :, :3]).copy()
+    finally:
+        renderer.close()
+
 scene.add(rss.CameraSpec(name="cafe_delivery",eye=(1.3,-11.3,2.78),look_at=(2.75,-8.32,.91),
                          up=(0,0,1),width=900,height=680,fov_y=58))
 scene.add(rss.CameraSpec(name="tower_overview", eye=(90,-110,75), look_at=(18,0,8),

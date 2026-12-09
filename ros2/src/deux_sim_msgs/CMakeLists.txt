@@ -4,9 +4,11 @@ find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME} "srv/SubmitPlan.srv" "srv/Grasp.srv" "srv/Tool.srv"
   "srv/SolveIK.srv" "srv/PlanMotion.srv" "srv/ExecuteTrajectory.srv"
   "srv/MoveToPose.srv" "srv/CloseGripper.srv" "srv/LocalizeObject.srv"
-  DEPENDENCIES geometry_msgs trajectory_msgs)
+  "srv/GetCctv.srv"
+  DEPENDENCIES geometry_msgs trajectory_msgs sensor_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

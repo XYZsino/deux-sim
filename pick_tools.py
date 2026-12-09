@@ -1,6 +1,7 @@
 """Instruction-conditioned demonstration retrieval for the DEUX pickup counter."""
 import json
 from functools import partial
+from handoff import settle
 from pathlib import Path
 
 import mujoco
@@ -49,7 +50,7 @@ def catalog():
 def install(bank, origin, height, contacts):
     ready = {}
 
-    def execute(command, align, sim, session):
+    def execute(command, align, sim, session, stopping=None):
         solver = sim.pipeline.solver
         m, d = solver.mj_model, solver.mj_data
         if sim.step_count == 0:
@@ -104,6 +105,8 @@ def install(bank, origin, height, contacts):
                 duration = max(1.5,4*np.linalg.norm(delta[:2]),3*abs(delta[2]),8*abs(delta[3]),np.max(abs(delta[4:32]))*1.5)
                 frames = int(np.ceil(duration*hz))
                 for k in range(frames+int(hz)):
+                    if stopping and stopping():
+                        yield from settle(sim, contacts)
                     u = min(1.,(k+1)/frames)
                     values[dofs] = start+delta*(u*u*(3-2*u))
                     ctrl.assign(values)
@@ -130,14 +133,18 @@ def install(bank, origin, height, contacts):
                     raise RuntimeError("Starting pose changed. Align again.")
                 actions = plan["actions"]
                 # Zero-order hold preserves the 30 Hz demonstration timing on the live clock.
+                touched = False
                 held = 0
                 for k in range(int(np.ceil(len(actions)*hz/30))):
+                    if stopping and stopping() and not touched and not any(contacts(sim).values()):
+                        yield from settle(sim, contacts)
                     values[dofs] = actions[min(int(k*30/hz),len(actions)-1)]
                     ctrl.assign(values)
                     yield
                     touching = contacts(sim)
                     if touching["left" if side=="right" else "right"] or set(touching[side])-{target}:
                         raise RuntimeError("Contact with an unintended object.")
+                    touched |= target in touching[side]
                     held = held+1 if body.xpos[2]-pos[2]>.045 and target in touching[side] else 0
                 if held < round(.5*hz):
                     raise RuntimeError(f"Unstable grasp of {target}.")

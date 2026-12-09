@@ -2,10 +2,10 @@ from plan_executor import TOOLS, submit, status
 
 first, second = list(TOOLS)[:2]
 calls = []
-def routine(sim, session):
+def routine(sim, session, stopping=None):
     calls.append("started")
     yield
-def fail(sim, session):
+def fail(sim, session, stopping=None):
     raise RuntimeError("grip lost")
     yield
 class Sim:
@@ -32,3 +32,30 @@ assert status(live)["state"]=="succeeded"
 assert submit(live,"c",[first])[0]
 live.script.pop().close()
 assert status(live)["state"]=="interrupted"
+
+# Replace a cooperative tool while it runs. Its remaining steps must never start.
+from handoff import ToolStopped
+
+def checkpoint(sim, session, stopping=None):
+    calls.append("checkpoint")
+    yield
+    if stopping():
+        raise ToolStopped()
+
+live.ns = {"hand_contacts": lambda sim: {"left": [], "right": ["cola"]}}
+live.routines = lambda: {TOOLS[first]: checkpoint, TOOLS[second]: routine}
+assert submit(live, "old", [first, first])[0]
+running = live.script[0]
+next(running)
+assert not submit(live, "new", [second], "stale")[0]
+assert not submit(live, "new", ["unknown"], "old")[0]
+assert submit(live, "new", [second], "old")[0]
+assert status(live)["state"] == "preempting"
+assert not submit(live, "third", [second], "old")[0]
+assert submit(live, "new", [second], "old")[0]
+list(running)
+live.script.pop()
+assert calls.count("checkpoint") == 1
+assert status(live)["state"] == "succeeded"
+assert status(live)["previous"]["completed"] == 0
+assert status(live)["previous"]["hand_contacts"]["right"] == ["cola"]

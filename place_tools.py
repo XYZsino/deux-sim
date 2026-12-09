@@ -1,5 +1,6 @@
 """Place a physically grasped DEUX item on the delivery tray."""
 from functools import partial
+from handoff import settle
 
 import mujoco
 import numpy as np
@@ -12,7 +13,7 @@ def install(origin, route, tray, contacts):
     center = np.array(tray[:2])
     heading = np.deg2rad(tray[2])
 
-    def execute(side, kind, align, sim, session):
+    def execute(side, kind, align, sim, session, stopping=None):
         solver = sim.pipeline.solver
         model, data = solver.mj_model, solver.mj_data
         if sim.step_count == 0:
@@ -40,10 +41,12 @@ def install(origin, route, tray, contacts):
         panels = list(session.arms.values())
         previous = [p.suspended for p in panels]
         interval = solver.update_data_interval
-        def move(indices, goal, seconds, check=True):
+        def move(indices, goal, seconds, check=True, interruptible=True):
             start = values[indices].copy()
             delta = np.asarray(goal)-start
             for t in np.linspace(0,1,max(2,int(np.ceil(seconds*hz)))):
+                if check and interruptible and stopping and stopping():
+                    yield from settle(sim, contacts, side, target)
                 values[indices] = start+delta*(t*t*(3-2*t))
                 ctrl.assign(values)
                 yield
@@ -62,7 +65,7 @@ def install(origin, route, tray, contacts):
                 radial = body.xpos[:2]-origin[:2]-values[axes[:2]]
                 approach = center-route[-1]
                 dock_yaw = values[axes[2]]+np.arctan2(approach[1],approach[0])-np.arctan2(radial[1],radial[0])
-                if kind == "gopizza":
+                if kind == "gopizza" and not getattr(finger, "transport_pose", False):
                     # Turn the flat box edge-up for transport to reduce its cantilever load.
                     wrist = panel.ik.arm_dofs[-3:]
                     indices = [*finger.coords,*wrist]
@@ -70,8 +73,9 @@ def install(origin, route, tray, contacts):
                     if side == "right":
                         change = [-.023713,.305967,-.045077,.155190,.090811,-.057835,.174741,-1.829119,-.460404,-.078187]
                     goal = values[indices]+change
-                    yield from move(indices,goal,1.2)
+                    yield from move(indices,goal,1.2,interruptible=False)
                     panel.gripper = HeldGripper(panel,values)
+                    panel.gripper.transport_pose = True
                     panel.grip_request = 1.
                 # Keep the carrying wrist above the counter as the base backs away.
                 yield from drive(np.array([route[1][0],origin[1]+values[axes[1]]]))
@@ -102,6 +106,8 @@ def install(origin, route, tray, contacts):
                     if supported(): break
                     if target not in contacts(sim)[side]:
                         raise RuntimeError("Grip lost while lowering.")
+                    if stopping and stopping():
+                        yield from settle(sim, contacts, side, target)
                     values[axes[3]] -= .045/hz
                     if values[axes[3]] < model.joint("deux_lift_joint").range[0]:
                         raise RuntimeError("Tray is below lift travel.")

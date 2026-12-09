@@ -58,6 +58,22 @@ ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
 ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
 ```
 
-서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 running, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
+서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 running, preempting, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
 
-실행 중 새 계획을 제출하면 busy로 거절된다. 같은 ID와 같은 단계 목록을 재전송하면 중복 실행하지 않는다. ID 기록은 현재 시뮬레이터 프로세스 수명 동안 유지된다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+실행 중 일반 제출은 busy로 거절된다. 같은 ID와 같은 단계 목록을 재전송하면 중복 실행하지 않는다. ID 기록은 현재 시뮬레이터 프로세스 수명 동안 유지된다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+
+### 실행 중 계획 교체
+
+새 요청의 `replaces_plan_id`를 현재 실행 중인 계획 ID로 지정한다. 일반 제출에서는 빈 문자열로 둔다. 서비스 정의가 바뀌었으므로 외부 에이전트도 최신 `deux_sim_msgs`를 다시 빌드하고 source해야 한다.
+
+```bash
+ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
+  "{plan_id: order-002, replaces_plan_id: order-001, steps: [align_place/right/cola, place/right/cola]}"
+```
+
+예시는 오른손에 콜라를 들고 이동 중일 때 사용한다. 실행기는 도구 이름과 ID를 검증한 뒤 기존 계획의 상태를 `preempting`으로 바꾸고 남은 도구를 차단한다. 동시에 대기 가능한 교체는 하나다. 같은 요청을 재전송해도 실행 횟수는 늘지 않는다.
+
+- 집기 정렬이나 접촉 전 접근은 목표 자세를 유지하며 정지한다. 손이 물체와 접촉한 뒤에는 파지 성공 또는 실패까지 확인한다.
+- 트레이 이동은 파지를 유지한 상태에서 위치 목표를 고정하고 베이스·리프트 속도가 안정될 때까지 기다린다. 고피자 운반 자세로 손목을 돌리는 중이면 해당 자세 전환을 먼저 마친다.
+- 놓기 하강 중에는 지지 전이면 파지를 유지해 멈춘다. 트레이 지지를 감지해 손을 열기 시작한 뒤에는 놓기와 안정성 검사를 끝낸다.
+- 교체 후 상태 메시지의 `previous`에는 기존 ID, `preempted`, 완료 개수, 마지막 단계와 양손 접촉 물체가 들어간다. 새 도구는 인계된 장면에서 자체 실행 조건을 검사한다. 손 접촉이나 정지 확인이 실패하면 기존 계획은 failed가 되고 새 계획은 시작하지 않는다. 이때 `replacement_id`와 `replacement_error`를 확인한다.

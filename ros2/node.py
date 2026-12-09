@@ -62,7 +62,7 @@ class LiveNode(Node):
 
     def submit_plan(self, req, res):
         code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
-                f"import plan_executor; print(json.dumps(plan_executor.submit(live,{req.plan_id!r},{list(req.steps)!r})))")
+                f"import plan_executor; print(json.dumps(plan_executor.submit(live,{req.plan_id!r},{list(req.steps)!r},{req.replaces_plan_id!r})))")
         try:
             reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code), timeout=5)
             if not reply["ok"]:

@@ -29,7 +29,7 @@ uv pip install -r requirements.txt
 ./ctl play place/right/cola --wait
 ```
 
-다시 시도할 때는 `./ctl reset`으로 초기 배치를 복원한다. 외부 에이전트는 ROS 2로 같은 도구를 호출하거나 여러 단계를 계획으로 제출할 수 있다. [ROS 2 실행 및 서비스 예시](ros2/README.md)
+다시 시도할 때는 `./ctl reset`으로 초기 배치를 복원한다. 외부 에이전트는 ROS 2로 같은 도구를 호출하거나 여러 단계를 계획으로 제출할 수 있다. [레벨별 도구 안내](ros2/README.md#레벨별-도구-안내) · [ROS 2 실행 및 서비스 예시](ros2/README.md#실행)
 
 손목 카메라로 콜라의 위치를 찾을 수 있다. GPU 호스트에 cuRoboV2-Fast를 추가 설치하면 에이전트가 `plan_motion` 한 번으로 목표 손목 자세까지의 IK와 궤적 최적화를 수행하고, `execute_trajectory`로 결과를 실행할 수 있다. [관측과 팔 조작 서비스 및 Python 예제](ros2/README.md#관측과-팔-조작을-조합하는-서비스)
 

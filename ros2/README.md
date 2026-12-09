@@ -195,6 +195,28 @@ docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -'
 
 첫 검사는 네 개별 서비스의 완료 응답을 확인한다. 두 번째 검사는 복합 집기의 완료와 잘못된 손 이름, 실행 중 다른 요청, 물체를 쥔 상태의 재집기가 거부되는지 확인한다. 두 스크립트는 성공 시 종료 코드 0을 반환한다. [손·물체별 검증 결과](../README.md#시뮬레이션-검증-결과)
 
+### 독립 호출 도구와 진열 GUI
+
+각 서비스는 `/deux_sim/` 아래에 있다. 이동 서비스는 동작이 끝난 후 실측값을 반환한다.
+
+| 서비스 | 요청 | 결과 |
+|---|---|---|
+| `observe_shelf` | 빈 요청 | RGB-D 시각 추적 ID, 종류, 월드 XYZ(m), 관측 시뮬레이션 시각(s). 리셋·장면 재구성 시 ID를 새로 부여한다. |
+| `navigate_to` | 월드 x, y(m), yaw(rad) | 비용지도 주행 후 실측 x, y, yaw |
+| `move_wrist` | side, base_link 상대 target(Pose), seconds | 로컬 IK와 관절 보간 후 실측 손목 Pose(base_link) |
+| `set_gripper` | side, close(true/false) | 실제 손가락 관절값과 시뮬레이터 접촉 물체 이름. 접촉만으로 파지 성공을 판정하지 않는다. |
+| `move_joints` | side, joint_names, positions, seconds | 선택한 팔 관절(예: arm_l_joint4, rad)과 lift_joint(m)를 동기 이동하고 요청 순서대로 실측값을 반환한다. 리프트 목표는 구간 내 등속이다. |
+| `solve_ik` | side, base_link 상대 target(Pose) | 기존 cuRobo 서비스가 계산한 7개 팔 관절값. 로봇은 움직이지 않는다. |
+
+`navigate_to`의 지도는 정적 가구와 차체를 모델링한다. `move_joints`와 `move_wrist`는 저수준 모션 명령이며 팔과 적재물에 대한 전역 충돌 회피를 수행하지 않는다. 궤적의 충돌 검사가 필요한 단일 팔 작업은 기존 `plan_motion`과 `execute_trajectory`를 사용한다.
+
+```bash
+ros2 service call /deux_sim/observe_shelf deux_sim_msgs/srv/ObserveShelf '{}'
+ros2 service call /deux_sim/set_gripper deux_sim_msgs/srv/SetGripper '{side: left, close: false}'
+```
+
+시뮬레이터의 **진열 설정**에서 고피자 0~16개와 콜라 0~12개를 선택할 수 있다. 각 종류는 최대 3열이다. **선택 수량으로 다시 진열**을 누르면 장면을 재구성하므로 진행 중 동작과 트랙 ID가 초기화된다. 도구는 배달 순서나 트레이 안착을 자동으로 판단하지 않는다. 별도의 실행 디렉터리를 사용하면 브리지 실행 시 `DEUX_RUN_DIR`을 해당 디렉터리의 절대 경로로 설정한다.
+
 ### 고정 CCTV
 
 GUI의 **Cameras → cctv → Look through**에서 선반·로봇·트레이를 함께 보는 고정 시점을 선택한다.

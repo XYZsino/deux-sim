@@ -6,7 +6,7 @@ import newton
 import numpy as np
 
 AXES = ("cafe_base_x","cafe_base_y","cafe_base_yaw")
-def mobile_robot(source, destination):
+def mobile_robot(source, destination, *, start_x=-.12):
     tree = ET.parse(source.asset.path)
     root = tree.getroot()
     for parent,child,name,axis in (("drive_origin","drive_slide",AXES[0],"1 0 0"),
@@ -36,8 +36,8 @@ def mobile_robot(source, destination):
             idx=builder.joint_label.index("deux/"+name)
             dof=builder.joint_qd_start[idx]
             if name == "cafe_base_x":
-                builder.joint_q[builder.joint_q_start[idx]] = -.12
-                builder.joint_target_q[dof] = -.12
+                builder.joint_q[builder.joint_q_start[idx]] = start_x
+                builder.joint_target_q[dof] = start_x
             builder.joint_target_mode[dof]=int(newton.JointTargetMode.POSITION)
             builder.joint_target_ke[dof]=30000.
             builder.joint_target_kd[dof]=18000. if name == "lift_joint" else 1800.

@@ -1,0 +1,7 @@
+---
+bool success
+string message
+float64 sim_time
+string[] track_ids
+string[] kinds
+geometry_msgs/Point[] positions

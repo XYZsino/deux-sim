@@ -27,6 +27,7 @@ from wire import request
 from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool
 from deux_sim_msgs.srv import CloseGripper, ExecuteTrajectory, LocalizeObject, MoveToPose, PlanMotion, SolveIK
 from deux_sim_msgs.srv import GetCctv
+from deux_sim_msgs.srv import ObserveShelf, NavigateTo, MoveWrist, SetGripper, MoveJoints
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
 from tool_catalog import TOOLS
@@ -41,7 +42,7 @@ class LiveNode(Node):
     def __init__(self):
         super().__init__("deux_sim")
         self.pending={}
-        description = String(data=Path("/live/mobile_deux.urdf").read_text())
+        description = String(data=Path(os.environ.get("DEUX_ROBOT_URDF", "/live/mobile_deux.urdf")).read_text())
         durable = QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for topic in ("/robot_description","/arm/robot_description","/mobile/robot_description"):
             self.create_publisher(String,topic,durable).publish(description)
@@ -58,6 +59,8 @@ class LiveNode(Node):
                                 partial(self.run_tool, action), callback_group=group)
         for action, service in (("solve_ik", SolveIK), ("plan_motion", PlanMotion),
                                 ("execute_trajectory", ExecuteTrajectory), ("move_to_pose", MoveToPose),
+                                ("observe_shelf", ObserveShelf), ("navigate_to", NavigateTo),
+                                ("move_wrist", MoveWrist), ("set_gripper", SetGripper), ("move_joints", MoveJoints),
                                 ("localize_object", LocalizeObject), ("close_gripper", CloseGripper)):
             self.create_service(service, "/deux_sim/" + action,
                                 partial(self.manipulation, action), callback_group=group)
@@ -137,6 +140,8 @@ class LiveNode(Node):
             self.pending_tool = None
         res.success = result["how"] == "finished"
         res.message = result.get("error") or result["how"]
+        if res.success and "result" in result:
+            set_message_fields(res, result["result"])
 
     def get_cctv(self, req, res):
         try:
@@ -160,7 +165,7 @@ class LiveNode(Node):
 
     async def manipulation(self, action, req, res):
         try:
-            if self.pending_tool and action != "localize_object":
+            if self.pending_tool and action not in ("localize_object", "observe_shelf"):
                 raise RuntimeError("Tool already running")
             args = json.dumps(message_to_ordereddict(req), allow_nan=False)
             code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "

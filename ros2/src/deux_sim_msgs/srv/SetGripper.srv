@@ -1,0 +1,7 @@
+string side
+bool close
+---
+bool success
+string message
+float64[] measured
+string[] contacts

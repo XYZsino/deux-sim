@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from deux_sim_io import CAMERAS
-from pick_tools import OBJECTS, held_objects
+from pick_tools import held_objects
 
 
 def _base(sim):
@@ -14,8 +14,8 @@ def _base(sim):
     return pose[:3], Rotation.from_quat(pose[3:])
 
 
-def _localize(sim, name, camera):
-    if name not in OBJECTS or camera not in CAMERAS:
+def _localize(sim, name, camera, objects):
+    if name not in objects or camera not in CAMERAS:
         raise ValueError("Unknown object instance or camera")
     cam = sim._camera_for(camera)
     rig = sim.make_renderer("tiled", cameras=[cam], channels=["seg", "depth"])
@@ -175,9 +175,85 @@ def _close(live, side):
     raise RuntimeError("Finger joints did not close or contact an object")
 
 
+def _observe_shelf(live):
+    from shelf_perception import ShelfTracker
+
+    episode = (live.generation, live.resets)
+    cached = live.ns.get("_tool_shelf_tracker")
+    if cached is None or cached[0] != episode:
+        cached = live.ns["_tool_shelf_tracker"] = (episode, ShelfTracker())
+    positions = cached[1].observe(live.sim, live.ns["origin"][2] + live.ns["height"])
+    return dict(sim_time=float(live.sim.time), track_ids=list(positions),
+                kinds=[name.split("_")[0] for name in positions],
+                positions=[dict(zip("xyz", xyz.tolist())) for xyz in positions.values()])
+
+
+def _primitive(live, action, args):
+    from cafe_navigation import drive_to
+    from motion_primitives import Motion
+
+    side = args.get("side", "left")
+    if side not in ("left", "right"):
+        raise ValueError("Expected left or right")
+    sim = live.sim
+    with Motion(sim, live.session, side) as motion:
+        if action == "navigate_to":
+            goal = np.array([args[k] for k in ("x", "y", "yaw")])
+            origin = live.ns["origin"]
+            yield from drive_to(motion, origin, live.ns["costmap"], goal)
+            pose = motion.measured(motion.axes[:3])
+            pose[:2] += origin[:2]
+            return dict(measured=pose.tolist())
+        if action == "set_gripper":
+            close = args["close"]
+            if type(close) is not bool:
+                raise ValueError("Expected boolean close")
+            panel = motion.panel
+            targets = panel.gripper.closed_q if close else panel.gripper.open_q
+            yield from motion.move(motion.fingers, targets, .65)
+            panel.grip_request = float(close)
+            for _ in range(round(motion.hz)):
+                measured = motion.measured(motion.fingers)
+                contacts = live.ns["hand_contacts"](sim)[side]
+                if np.max(abs(measured-targets)) <= .10 or (close and contacts):
+                    return dict(measured=measured.tolist(), contacts=contacts)
+                yield
+            raise RuntimeError("Hand did not reach requested posture")
+        seconds = args["seconds"]
+        if not 0 < seconds <= 120:
+            raise ValueError("Expected duration in (0,120] seconds")
+        if action == "move_wrist":
+            pos, rotation = _target(args["target"])
+            origin, base = _base(sim)
+            world = origin + base.apply(pos)
+            yield from motion.move_wrist(world, (base * rotation).as_matrix(), seconds)
+            xyz, matrix = motion.wrist_pose()
+            origin, base = _base(sim)
+            xyz = base.inv().apply(xyz-origin)
+            quat = (base.inv()*Rotation.from_matrix(matrix)).as_quat()
+            return dict(measured=dict(position=dict(zip("xyz", xyz.tolist())),
+                                      orientation=dict(zip("xyzw", quat.tolist()))))
+        names = args["joint_names"]
+        allowed = dict(zip(_arm_names(side), motion.arm))
+        allowed["lift_joint"] = motion.axes[3]
+        if not names or any(n not in allowed for n in names):
+            raise ValueError("Expected selected arm joint names or lift_joint")
+        indices = np.array([allowed[n] for n in names])
+        yield from motion.move(indices, args["positions"], seconds, tolerance=.035)
+        return dict(measured=motion.measured(indices).tolist())
+
+
 def dispatch(live, action, args):
+    if action == "observe_shelf":
+        return _observe_shelf(live)
+    if action in ("navigate_to", "move_wrist", "move_joints", "set_gripper"):
+        if live.script or live.run_budget:
+            raise ValueError("Executor busy")
+        routine = _primitive(live, action, args)
+        serial = live.start_script(routine, name=action, drives_page=True)
+        return dict(pid=os.getpid(), serial=serial)
     if action == "localize_object":
-        return _localize(live.sim, args["object"], args["camera"] or "right_wrist_rgb")
+        return _localize(live.sim, args["object"], args["camera"] or "right_wrist_rgb", live.ns["kinds"])
     side = args["side"]
     if side not in ("left", "right"):
         raise ValueError("Expected left or right")

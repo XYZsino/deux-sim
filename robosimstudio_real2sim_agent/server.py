@@ -770,9 +770,11 @@ class LiveServer:
         try:
             with self._busy("playing one step of a routine", routine=True):
                 next(gen)
-        except StopIteration:
+        except StopIteration as finished:
             self.script.pop(0)
             self._ended(gen, "finished")
+            if isinstance(finished.value, dict):
+                self.last_script["result"] = finished.value
             self._next_script()
             print("[live] script finished", flush=True)
         except (Exception, SystemExit):  # a routine that calls exit() fails; the page goes on

@@ -1,6 +1,7 @@
 """DEUX cafe pick and place."""
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -37,7 +38,32 @@ import mobile_base, importlib
 importlib.reload(mobile_base)
 from mobile_base import mobile_robot
 (ROOT/"run").mkdir(exist_ok=True)
-robot = mobile_robot(robot,ROOT/"run"/"mobile_deux.urdf")
+order = json.loads((ROOT/os.environ.get("DEUX_ORDER_FILE", "order.json")).read_text())
+if "DEUX_ORDER_SEED" in os.environ:
+    from cafe_order import sample_order
+    order = sample_order(order, int(os.environ["DEUX_ORDER_SEED"]))
+display_template = json.loads((ROOT/"order-cans-4x3-pizzas-1x4.json").read_text())
+# Fill three columns per row. Additional rows occupy the free side of the can display.
+pizza_example = next(i for i in display_template["items"] if i["kind"] == "gopizza")
+pizza_slots = []
+for y in (-10.40, -10.62, -10.84, -11.02, -9.44, -9.22):
+    for x in (5.54, 5.685, 5.83):
+        index = len(pizza_slots) + 1
+        pizza_slots.append({**pizza_example, "id": "gopizza" if index == 1 else f"gopizza_{index}",
+                            "pose": [x, y, *pizza_example["pose"][2:]]})
+pizza_slots = pizza_slots[:16]
+can_slots = [i for i in display_template["items"] if i["kind"] == "cola"]
+# Episode IDs encode column then row. Fill a row before opening the next.
+can_slots.sort(key=lambda item: tuple(reversed(item["id"].split("_")[1:])))
+display_slots = {"gopizza": pizza_slots, "cola": can_slots}
+if "DEUX_DISPLAY_COUNTS" in os.environ:
+    display_counts = json.loads(os.environ["DEUX_DISPLAY_COUNTS"])
+    stock = [item for kind, count in display_counts.items()
+             for item in display_slots[kind][:count]]
+    order = {**display_template, "items": stock,
+             "counts": {k: min(order["counts"].get(k, 0), n) for k, n in display_counts.items()}}
+
+robot = mobile_robot(robot, ROOT/"run"/"mobile_deux.urdf", start_x=order.get("start_base_x", -.12))
 zed_focal = 320 / np.tan(np.deg2rad(50))
 scene.add(rss.CameraSpec(name="zed2i_left", parent_frame="zed_left_camera_frame_optical",
                          xform=(0,0,0,0,0,0,1), width=640,height=480,near=.06,fx=zed_focal,fy=zed_focal))
@@ -88,14 +114,13 @@ for side, name in ((-1,"right"), (1,"left")):
 table_xy = np.array([2.6781,-8.0252])
 table_top = .83
 scene.add(rss.slab(name="cafe_table",at=(*table_xy,table_top-.02),half=(1.25,.475,.02),visible=False))
-from cafe_navigation import configure, furniture
+from cafe_navigation import PlanarCostmap, configure, furniture
 dock_yaw=np.deg2rad(120)
 route, obstacle_bounds=configure(scene,origin,(4.12,-8.93))
 
 # Only the 35 mm top projects into the customer aisle.
 scene.add(rss.slab(name="counter_front_lip",at=station(projection-.11,0,height-.0175),
                    half=(.04,1.47,.0175),visible=False))
-order = json.loads((ROOT/"order.json").read_text())
 tray=order.get("tray")
 if tray:
     tray_center=np.array(tray[:2])
@@ -127,6 +152,12 @@ for item in order["items"]:
                            mass=.09, friction=.8))
         continue
     raise ValueError(item["kind"])
+scene.add(rss.CameraSpec(name="shelf_overhead", eye=(5.68, -10.055, 2.50),
+                         look_at=(5.68, -10.055, 1.11), up=(0, 1, 0),
+                         width=1100, height=800, fov_y=82))
+scene.add(rss.CameraSpec(name="shelf_oblique", eye=(5.15, -10.055, 2.35),
+                         look_at=(5.68, -10.055, 1.11), up=(0, 1, 0),
+                         width=1100, height=800, fov_y=82))
 scene.add(rss.CameraSpec(name="pickup", eye=station(-2.30,-1.0,1.80), look_at=station(.88,.10,1.23),
                          up=(0,0,1), width=800,height=600,fov_y=58))
 
@@ -210,9 +241,93 @@ def revised_pick(folder):
     return play
 
 routines = {str(f.parent.relative_to(ROOT/"layouts")): revised_pick(f.parent)
-            for f in sorted((ROOT/"layouts").glob("*/*/meta.json"))}
+            for f in sorted((ROOT/"layouts").glob("*/*/meta.json")) if not any(k in os.environ for k in ("DEUX_ORDER_SEED", "DEUX_DISPLAY_COUNTS", "DEUX_ORDER_FILE"))}
 
 import pick_tools, place_tools
 from ros2.tool_catalog import TOOLS as routine_tools, bind_tools
-routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts),
-                           place_tools.install(origin, route, tray, hand_contacts)))
+demo_y_offsets = {i["id"]: i["demo_y_offset"] for i in order["items"] if "demo_y_offset" in i}
+routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts, kinds, demo_y_offsets),
+                           place_tools.install(origin, route, tray, hand_contacts, kinds)))
+
+from delivery import deliver_order
+from functools import partial
+costmap = PlanarCostmap(obstacle_bounds)
+delivery_context = dict(kinds=kinds, counts=order["counts"], origin=origin, height=height, costmap=costmap, table_dock=route[-1],
+                        tray=tray, hand_contacts=hand_contacts)
+routines["deliver_order"] = partial(deliver_order, context=delivery_context)
+
+
+def refresh_live_panel(session):
+    """Show planner costs, the measured chassis heading and the active drive goal."""
+    from PIL import Image, ImageDraw
+
+    sim = session.host.sim
+    widgets = session.host_widgets
+    if "apply_stock" not in widgets:
+        gui = session.server.gui
+        panel = gui.add_panel()
+        with panel.add_tab("진열 설정"):
+            selectors = {}
+            for kind, label in (("gopizza", "고피자 (최대 3열)"), ("cola", "콜라 (최대 3열)")):
+                maximum = len(display_slots[kind])
+                count = sum(value == kind for value in kinds.values())
+                selectors[kind] = gui.add_slider(label, min=0, max=maximum, step=1, initial_value=min(maximum, count))
+            apply = gui.add_button("선택 수량으로 다시 진열")
+            widgets["apply_stock"] = apply
+            @apply.on_click
+            def request_stock(_event):
+                widgets["pending_stock"] = {k: int(control.value) for k, control in selectors.items()}
+            camera = sim._camera_for("shelf_overhead")
+            renderer = sim.make_renderer("tiled", cameras=[camera], channels=["rgb"])
+            try:
+                frame = renderer.render(sim.state)[camera.name]["rgb"]
+                gui.add_image(np.ascontiguousarray(frame[::2, ::2, :3]), label="초기 진열 · 선반 위에서 본 모습")
+            finally:
+                renderer.close()
+        panel.float(x=12, y=12, width=250, height=365)
+        session.aim_camera((4.72, -10.48, 2.12), (5.65, -10.38, 1.11))
+    pending = widgets.pop("pending_stock", None)
+    if pending is not None:
+        os.environ["DEUX_DISPLAY_COUNTS"] = json.dumps(pending)
+        session.host.cmd_reload()
+        return
+    if "costmap_image" not in widgets:
+        costs = costmap.costs[::-1]
+        pixels = np.full((*costs.shape, 3), [235, 241, 238], dtype=np.uint8)
+        pixels[costs > 1.] = [208, 185, 131]
+        pixels[~np.isfinite(costs)] = [95, 107, 118]
+        background = Image.fromarray(pixels)
+        draw = ImageDraw.Draw(background)
+        for obstacle in costmap.obstacles:
+            draw.polygon([((x-costmap.x[0])/costmap.resolution, (costmap.y[-1]-y)/costmap.resolution)
+                          for x, y in obstacle.exterior.coords], fill=(46, 55, 63))
+        widgets["costmap_background"] = background
+        names = ["deux/cafe_base_x", "deux/cafe_base_y", "deux/cafe_base_yaw"]
+        widgets["costmap_indices"] = sim.model.joint_q_start.numpy()[[sim.model.joint_label.index(n) for n in names]]
+        panel = session.server.gui.add_panel()
+        with panel.add_tab("Costmap"):
+            widgets["costmap_image"] = session.server.gui.add_image(np.asarray(background), format="png")
+        panel.float(x=-12, y=-12, width=190, height=242)
+
+    x, y, yaw = sim.state.joint_q.numpy()[widgets["costmap_indices"]]
+    def pixel(x, y):
+        return (round((x-costmap.x[0])/costmap.resolution), round((costmap.y[-1]-y)/costmap.resolution))
+
+    center = pixel(origin[0]+x, origin[1]+y)
+    route = tuple(pixel(*p[:2]) for p in costmap.active_route)
+    state = center, round(float(yaw), 2), route
+    if widgets.get("costmap_state") == state:
+        return
+    image = widgets["costmap_background"].copy()
+    draw = ImageDraw.Draw(image)
+    if route:
+        if len(route) > 1:
+            draw.line(route, fill="#00a6a0", width=3)
+        gx, gy = route[-1]
+        draw.ellipse((gx-3, gy-3, gx+3, gy+3), fill="#ffbd54", outline="#232b32")
+    cx, cy = center
+    arrow = [(cx + u*np.cos(yaw) - v*np.sin(yaw), cy - u*np.sin(yaw) - v*np.cos(yaw))
+             for u, v in [(6, 0), (-4, 4), (-4, -4)]]
+    draw.polygon(arrow, fill="#2376db", outline="white")
+    widgets["costmap_image"].image = np.asarray(image)
+    widgets["costmap_state"] = state

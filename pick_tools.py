@@ -8,7 +8,6 @@ import numpy as np
 from robosimstudio.solvers.motion.gripper import Gripper
 
 DATA = Path(__file__).parent / "skills"
-OBJECTS = ("cola", "cola_2", "gopizza", "gopizza_2")
 
 
 class HeldGripper(Gripper):
@@ -54,7 +53,7 @@ def catalog():
     return bank
 
 
-def install(bank, origin, height, contacts):
+def install(bank, origin, height, contacts, objects, demo_y_offsets=None):
     ready = {}
 
     def execute(side, kind, align, sim, session, stopping=None):
@@ -85,7 +84,7 @@ def install(bank, origin, height, contacts):
                 if any(contacts(sim).values()):
                     raise RuntimeError("Release held objects before aligning.")
                 candidates = []
-                for name in OBJECTS:
+                for name in objects:
                     if name.split("_")[0] != kind: continue
                     x,y,z = d.body(name).xpos-origin
                     if .48 < x < .81 and abs(y)<1 and abs(z-height)<.02:
@@ -96,9 +95,13 @@ def install(bank, origin, height, contacts):
                 target = min(candidates,key=lambda n:np.linalg.norm(d.body(n).xipos-wrist))
                 body = d.body(target)
                 pos, angle = body.xpos.copy(), yaw(body)
+                # Translate a demonstrated shelf pose for instances in the extended shelf slots.
+                reference = pos[:2].copy()
+                if demo_y_offsets:
+                    reference[1] -= demo_y_offsets.get(target, 0.)
                 def score(entry):
                     _, xyz, a, _ = entry
-                    return np.linalg.norm(xyz[:2]-pos[:2]) + (4*abs(angle_delta(angle,a)) if kind=="gopizza" else 0)
+                    return np.linalg.norm(xyz[:2]-reference) + (4*abs(angle_delta(angle,a)) if kind=="gopizza" else 0)
                 folder, xyz, _, meta = min(entries,key=score)
                 with np.load(folder) as steps:
                     actions = steps["action"].copy()
@@ -106,20 +109,44 @@ def install(bank, origin, height, contacts):
                 shift = pos[:2]-xyz[:2]
                 actions[:,:2] += shift
                 expected[:2] += shift
-                start = values[dofs].copy()
-                delta = actions[0]-start
-                duration = max(1.5,4*np.linalg.norm(delta[:2]),3*abs(delta[2]),8*abs(delta[3]),np.max(abs(delta[4:32]))*1.5)
-                frames = int(np.ceil(duration*hz))
-                for k in range(frames+int(hz)):
-                    if stopping and stopping():
-                        yield from settle(sim, contacts)
-                    u = min(1.,(k+1)/frames)
-                    values[dofs] = start+delta*(u*u*(3-2*u))
-                    ctrl.assign(values)
-                    yield
+                def interpolate(goal):
+                    start = values[dofs].copy()
+                    delta = goal-start
+                    duration = max(1.5,4*np.linalg.norm(delta[:2]),3*abs(delta[2]),8*abs(delta[3]),np.max(abs(delta[4:32]))*1.5)
+                    frames = int(np.ceil(duration*hz))
+                    for k in range(frames+int(hz)):
+                        if stopping and stopping():
+                            yield from settle(sim, contacts)
+                        u = min(1.,(k+1)/frames)
+                        values[dofs] = start+delta*(u*u*(3-2*u))
+                        values[dofs[3]] = start[3] + delta[3]*u
+                        ctrl.assign(values)
+                        yield
+
+                if np.linalg.norm(values[dofs[:2]]-expected[:2]) > .8:
+                    # Leave the delivery table before lowering the arms to shelf height.
+                    transit = values[dofs].copy()
+                    transit[:2] = [-.26, 0]
+                    yield from interpolate(transit)
+                    transit = actions[0].copy()
+                    transit[0] = -.26
+                    yield from interpolate(transit)
+                if abs(expected[1]) > .78:
+                    # At the outer pickup slots the fingertips otherwise catch the shelf lip.
+                    retreat = values[dofs].copy()
+                    retreat[0] = -.26
+                    retreat[3] += .12
+                    yield from interpolate(retreat)
+                    above = actions[0].copy()
+                    above[3] += .12
+                    yield from interpolate(above)
+                yield from interpolate(actions[0])
                 q = d.qpos[m.jnt_qposadr[m.actuator_trnid[:,0]]]
                 if np.max(abs(q[:4]-expected[:4]))>.015 or np.max(abs(q[4:32]-expected[4:32]))>.10:
-                    raise RuntimeError("Robot did not reach the demonstration start pose.")
+                    errors = {name: round(float(q[i]-expected[i]), 3)
+                              for i, name in enumerate(names[:32])
+                              if abs(q[i]-expected[i]) > (.015 if i < 4 else .10)}
+                    raise RuntimeError(f"Robot missed {folder.stem} start pose: {errors}")
                 if np.linalg.norm(body.xpos-pos)>.004 or any(contacts(sim).values()):
                     raise RuntimeError("Object moved or was contacted during alignment.")
                 ready.update(command=command,target=target,pos=pos,angle=angle,actions=actions,expected=expected)

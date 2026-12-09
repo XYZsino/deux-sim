@@ -1,0 +1,7 @@
+string side
+geometry_msgs/Pose target
+float64 seconds
+---
+bool success
+string message
+geometry_msgs/Pose measured

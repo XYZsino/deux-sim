@@ -33,6 +33,48 @@ uv pip install -r requirements.txt
 
 손목 카메라로 콜라의 위치를 찾을 수 있다. GPU 호스트에 cuRoboV2-Fast를 추가 설치하면 에이전트가 `plan_motion` 한 번으로 목표 손목 자세까지의 IK와 궤적 최적화를 수행하고, `execute_trajectory`로 결과를 실행할 수 있다. [관측과 팔 조작 서비스 및 Python 예제](ros2/README.md#관측과-팔-조작을-조합하는-서비스)
 
+## 랜덤 주문 배달
+
+콜라와 고피자를 각각 0~4개에서 독립적으로 뽑고 선반 위의 좌우 슬롯을 섞는다. 물체마다 앞뒤 위치와 슬롯 안의 좌우 위치도 무작위로 정한다. 같은 시드로 수량과 배치를 함께 재현할 수 있다. 아래 명령은 기본 카페와 별도의 시뮬레이터를 연다.
+
+```bash
+seed=$RANDOM
+echo "$seed"
+DEUX_ORDER_SEED=$seed ./ctl --run-dir "$PWD/run/order-$seed" up --scene "$PWD/scene.py" --port 8932
+./ctl --run-dir "$PWD/run/order-$seed" eval 'order["counts"]'
+./ctl --run-dir "$PWD/run/order-$seed" play deliver_order --wait
+./ctl --run-dir "$PWD/run/order-$seed" quit
+```
+
+`how: finished`는 모든 주문 물체를 놓은 후 1초 동안 트레이 또는 그 위 물체의 지지가 유지되고 각 물체의 이동이 3 mm 이내였음을 뜻한다. `error`로 종료된 주문은 배달 실패로 집계한다.
+
+### 진열 재고에서 주문 수량만 배달하기
+
+`order-4x3.json`의 `items`는 선반 재고(고피자 6개, 콜라 6개)이고 `counts`는 트레이에 담을 수량이다. 기본 예시는 앞줄에서 각각 1개를 집는다. 현재 집기 동작은 선반의 앞줄에 맞춰 보정되어 있다.
+
+```bash
+DEUX_ORDER_FILE=order-4x3.json ./ctl --run-dir "$PWD/run/display-4x3" up --scene "$PWD/scene.py" --port 9143
+./ctl --run-dir "$PWD/run/display-4x3" play deliver_order --wait
+```
+
+[episode 291](http://127.0.0.1:3013/local/deux-cola-left-400/episode_291)의 캔 배치 예시는 `DEUX_ORDER_FILE=order-episode-291.json`으로 선택한다. 원본 메타데이터의 4×4 캔 중심과 회전각을 사용하며, 혼합 주문 시연을 위해 캔 열 밖에 고피자 하나를 추가했다.
+
+### 집기와 놓기 조정
+
+`deliver_order`는 선반의 두 RGB-D 영상에서 선반면보다 높은 픽셀을 연결 성분으로 분할한다. [인식기](shelf_perception.py)는 색·높이·형상을 함께 확인해 콜라와 피자를 분류하고 바닥 중심의 월드 좌표(m)를 구한다. 카메라 보정값, 선반 높이, 포장 치수를 알고 있다고 가정한다. 같은 종류의 물체들은 두 시야와 이전 관측의 위치를 일대일 대응시켜 추적한다. 이 ID는 주문 실행 중에 부여한 시각 추적 ID다. 잡아서 선반에서 제거한 ID는 재사용하지 않는다.
+
+선반 인식만 반복해 보려면 아래 두 번째 명령을 여러 번 실행한다. 새 주문이나 리셋 후에는 첫 명령으로 추적기를 새로 만든다.
+
+```bash
+./ctl --run-dir "$PWD/run/order-$seed" eval 'from shelf_perception import ShelfTracker; tracker = ShelfTracker()'
+./ctl --run-dir "$PWD/run/order-$seed" eval 'print(tracker.observe(sim, origin[2]+height))'
+```
+
+- [집기](primitive_pick.py)에서는 추정 좌표를 기준으로 손목 IK를 풀어 접근하고 손가락을 닫는다. 들어올릴 때는 어깨와 팔꿈치 쪽 관절 4개로 손을 올리고 끝쪽 손목 관절 3개의 실제 각도 변화를 검사한다. 파지 검증에는 시뮬레이터 접촉과 물체 높이를 사용한다.
+- [이동](cafe_navigation.py)은 카페 가구와 카운터를 반영한 정적 2D 비용지도를 사용한다. 선반에서 관측한 물체의 집기 자세나 테이블의 접근 자세를 목표로 주면 현재 차체 위치에서 주행 경로를 구한다. 지도는 시뮬레이터 장면에서 구성한다.
+- [운반과 놓기](primitive_place.py)에서는 물체 중심을 착지점 위에 맞추고, 리프트와 팔의 손목 IK를 사용해 내린다. 손가락을 열기 전에 트레이 바닥 또는 이미 안착한 물체가 하중을 받는 접촉을 확인한다. 운반 중에는 시뮬레이터의 물체 자세와 접촉 데이터를 피드백으로 사용한다.
+- [주문 실행](delivery.py)은 이 기본 동작으로 구성한 집기·운반·놓기를 연결하고, 마지막 물체를 놓은 뒤 전체 주문의 지지와 안정성을 확인한다.
+
 ## 시뮬레이션 검증 결과
 
 기본 카페 장면에서 ROS 2 서비스로 확인한 결과다. 각 손과 물체에 대해 복합 동작 `grasp`와 개별 단계 `align_pick → pick → align_place → place`를 각각 초기 상태에서 실행했다.

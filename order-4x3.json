@@ -1,0 +1,19 @@
+{
+  "id": "display-4x3",
+  "counts": {"gopizza": 1, "cola": 1},
+  "tray": [3.76, -8.31, 121],
+  "items": [
+    {"id": "gopizza", "kind": "gopizza", "pose": [5.68, -10.9, 1.111, 0, 0, 0, 1]},
+    {"id": "cola", "kind": "cola", "pose": [5.68, -10.35, 1.111, 0, 0, 0, 1]},
+    {"id": "gopizza_2", "kind": "gopizza", "pose": [5.68, -9.85, 1.111, 0, 0, 0, 1]},
+    {"id": "cola_2", "kind": "cola", "pose": [5.68, -9.3, 1.111, 0, 0, 0, 1]},
+    {"id": "cola_3", "kind": "cola", "pose": [6.1, -10.9, 1.111, 0, 0, 0, 1]},
+    {"id": "gopizza_3", "kind": "gopizza", "pose": [6.1, -10.35, 1.111, 0, 0, 0, 1]},
+    {"id": "cola_4", "kind": "cola", "pose": [6.1, -9.85, 1.111, 0, 0, 0, 1]},
+    {"id": "gopizza_4", "kind": "gopizza", "pose": [6.1, -9.3, 1.111, 0, 0, 0, 1]},
+    {"id": "gopizza_5", "kind": "gopizza", "pose": [6.36, -10.9, 1.111, 0, 0, 0, 1]},
+    {"id": "cola_5", "kind": "cola", "pose": [6.36, -10.35, 1.111, 0, 0, 0, 1]},
+    {"id": "gopizza_6", "kind": "gopizza", "pose": [6.36, -9.85, 1.111, 0, 0, 0, 1]},
+    {"id": "cola_6", "kind": "cola", "pose": [6.36, -9.3, 1.111, 0, 0, 0, 1]}
+  ]
+}

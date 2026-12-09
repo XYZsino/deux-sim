@@ -2,7 +2,7 @@
 <package format="3">
   <name>deux_sim_msgs</name>
   <version>0.0.0</version>
-  <description>DEUX simulation plan submission</description>
+  <description>DEUX simulator interfaces for running tools and submitting or replacing ordered plans.</description>
   <maintainer email="maintainers@localhost.localdomain">DEUX simulator maintainers</maintainer>
   <license>Apache-2.0</license>
 

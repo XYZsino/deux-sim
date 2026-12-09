@@ -199,5 +199,6 @@ routines = {str(f.parent.relative_to(ROOT/"layouts")): revised_pick(f.parent)
             for f in sorted((ROOT/"layouts").glob("*/*/meta.json"))}
 
 import pick_tools, place_tools
-routines.update(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts))
-routines.update(place_tools.install(origin, route, tray, hand_contacts))
+from ros2.tool_catalog import TOOLS as routine_tools, bind_tools
+routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts),
+                           place_tools.install(origin, route, tray, hand_contacts)))

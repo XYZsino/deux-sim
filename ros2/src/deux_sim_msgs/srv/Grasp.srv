@@ -1,0 +1,5 @@
+string side
+string object
+---
+bool success
+string message

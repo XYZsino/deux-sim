@@ -3,7 +3,7 @@
 <package format="3">
   <name>deux_lift_controller_interfaces</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>DEUX lift commands for stopping, raising and lowering the lift.</description>
   <maintainer email="James@xyzcorp.io">XYZ-James</maintainer>
   <license>TODO: License declaration</license>
 

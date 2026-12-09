@@ -1,3 +1,13 @@
+DEUX cafe simulator
+===================
+For the robot, camera, cafe objects and ROS interface packages shipped in
+this repository, see assets/PROVENANCE.md.
+
+Inherited RoboSimStudio notice
+------------------------------
+The following is the original RoboSimStudio notice. Paths in this section
+refer to the upstream RoboSimStudio distribution.
+
 RoboSimStudio
 Copyright 2026 Kaiyuan Chen
 

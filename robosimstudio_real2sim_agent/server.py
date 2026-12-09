@@ -1647,6 +1647,10 @@ class LiveServer:
                 "error": "the scene file binds no `routine` (a callable taking sim, returning a generator) and no `routines` dict",
             }
         name = name or names[0]
+        if name not in found:
+            # Accept GUI labels used by older ctl play commands.
+            name = next((path for path, tool in self.ns.get("routine_tools", {}).items()
+                         if tool.label == name), name)
         if name not in names:
             return {"ok": False, "error": f"no routine called {name!r}; the scene file binds {', '.join(names)}"}
         return name, found[name]

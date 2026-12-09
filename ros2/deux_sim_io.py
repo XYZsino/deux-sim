@@ -1,6 +1,7 @@
 """Main-thread adapter for the live twin. ROS never writes simulator object poses."""
 from dataclasses import replace
 from pathlib import Path
+import os
 import time
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -140,7 +141,9 @@ def exchange(live, commands, cameras, buffer):
 def start_tool(live,name):
     if live.script: return dict(ok=False,error="Tool already running")
     if adapter is None or adapter.sim is not live.sim: return dict(ok=False,error="Simulator reconnecting")
-    if not name.startswith("Align: "): return live.cmd_play(name)
+    from tool_catalog import TOOLS
+    if TOOLS[name].action not in ("align_pick", "align_place"):
+        return dict(live.cmd_play(name), pid=os.getpid())
     named = live._routine_named(name)
     if isinstance(named,dict): return named
     started = live._start_routine(*named)
@@ -151,4 +154,4 @@ def start_tool(live,name):
         # A new ROS service call can arrive many GUI ticks after alignment.
         adapter.aligned_targets = live.sim.pipeline.control.joint_target_q.numpy().copy()
     serial=live.start_script(align(),name=name,drives_page=drives_page)
-    return dict(ok=True,playing=name,serial=serial)
+    return dict(ok=True,playing=name,serial=serial,pid=os.getpid())

@@ -1,6 +1,6 @@
 # DEUX 라이브 GUI와 ROS 2
 
-Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인은 80이다. 같은 장면을 GUI에서 조작하거나 ROS에서 명령을 보낼 수 있다. 시뮬레이션이 일시정지된 동안에는 물리 시간이 진행하지 않는다.
+Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인은 80이다. 같은 장면을 GUI에서 조작하거나 ROS에서 명령을 보낼 수 있다. 일시정지하면 일반 물리 스텝이 멈춘다. GUI나 ROS에서 도구를 실행하면 완료될 때까지 해당 루틴에 필요한 스텝이 진행된다.
 
 | 방향 | 토픽 | 메시지 |
 |---|---|---|
@@ -15,6 +15,7 @@ Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인�
 | 출력 | /deux/zed2i_left/depth | sensor_msgs/msg/Image, 32FC1, m |
 | 출력 | /camera/info, /wrist_left/camera_info, /wrist_right/camera_info | sensor_msgs/msg/CameraInfo |
 | 출력 | /robot_description, /arm/robot_description, /mobile/robot_description | std_msgs/msg/String, transient local |
+| 출력 | /deux_sim/plan_status | std_msgs/msg/String(JSON), transient local |
 | 출력 | /clock, /deux_sim/tool_status | rosgraph_msgs/msg/Clock, std_msgs/msg/String(JSON) |
 
 관절명은 DEUX 형식(예: arm_l_joint1)이며, 전체 상태에는 베이스·리프트·손가락도 포함된다. 팔은 부분 관절과 여러 위치 waypoint를 지원한다. 시간 기준은 수신 당시 시뮬레이션 시각에 대한 time_from_start이며 선형 보간한다. 위치 궤적 토픽 인터페이스이며 FollowJointTrajectory 액션 서버와 속도·가속도 추종은 구현하지 않았다. 모바일은 동체 좌표계의 x/y/yaw 속도를 평면 베이스 모델에 적용하고 1초 후 타임아웃된다. 리프트는 STOP=0, UP=1, DOWN=2를 사용한다. 손 단독 명령은 참조 레포에서 의미를 확인한 열기 프리셋(action_state=2)을 지원한다. 물체별 닫기는 기존 Pick 서비스의 관절별 파지 자세를 사용한다. 실기 손 드라이버의 모터 ID·제스처 프리셋은 에뮬레이션하지 않는다.
@@ -23,17 +24,61 @@ Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인�
 
 ## 실행
 
-GUI를 실행한 뒤 별도 터미널에서 `./ros2/start`를 실행한다.
+저장소 루트에서 `./ctl up --port 8922`로 GUI를 먼저 시작한다. 두 번째 터미널에서 브리지를 실행하고 계속 켜 둔다.
+
+```bash
+./ros2/start
+```
+
+이 스크립트가 저장소의 메시지·서비스 정의를 빌드하고 Jazzy 컨테이너를 시작한다. 세 번째 터미널에서 컨테이너에 접속해 관절 상태를 확인한다.
 
 ```bash
 docker exec -it deux-sim-ros bash
 source /ws/install/setup.bash
 ros2 topic echo /arm/joint_states --once
-ros2 service call /deux_sim/align_pick/right/cola std_srvs/srv/Trigger '{}'
-ros2 topic echo /deux_sim/tool_status --once
 ```
 
-Align 성공 후 같은 손·물체의 pick을 호출한다. 서비스의 success는 요청 접수이며 응답 JSON의 serial을 상태 토픽의 last.serial과 맞춰 last.how가 finished인지 확인한다. 서비스 이름은 /deux_sim/{align_pick,pick,align_place,place}/{left,right}/{cola,gopizza}이다. GUI 루틴 실행 중에는 외부 관절 명령을 적용하지 않는다. 외부 제어를 해제하려면 /deux_sim/release_control (std_srvs/srv/Trigger)을 호출한다.
+아래 ROS 명령은 이 컨테이너 셸에서 실행한다. 외부 클라이언트는 브리지와 같은 `ROS_DOMAIN_ID`(기본 `80`)를 사용한다. 각 집기 예시는 손이 비어 있는 초기 장면에서 시작한다. 예시 사이에 초기화가 필요하면 호스트에서 `./ctl reset`을 실행한다.
+
+| 호출 방식 | 호출자가 받는 응답 | 실행 결과 확인 |
+|---|---|---|
+| 동작별 서비스 (예: `/deux_sim/grasp`) | 실행 종료 후 `success`, `message` | 서비스 응답 |
+| 도구 ID별 Trigger (예: `/deux_sim/grasp/right/cola`) | 시작 요청의 접수 여부와 실행 번호 | `/deux_sim/tool_status` |
+| `/deux_sim/submit_plan` | 계획 접수 여부 | `/deux_sim/plan_status` |
+
+### 실행 완료를 기다리는 도구 서비스
+
+각 서비스는 `side`(`left`, `right`)와 `object`(`cola`, `gopizza`)를 받는다.
+
+| 서비스 | ROS 타입 | 성공 시점 |
+|---|---|---|
+| `/deux_sim/align_pick` | `deux_sim_msgs/srv/Tool` | 집기 시작 자세에 정렬 완료 |
+| `/deux_sim/pick` | `deux_sim_msgs/srv/Tool` | 같은 손·물체로 정렬한 뒤 파지 완료 |
+| `/deux_sim/align_place` | `deux_sim_msgs/srv/Tool` | 물체를 쥔 상태로 트레이에 정렬 완료 |
+| `/deux_sim/place` | `deux_sim_msgs/srv/Tool` | 같은 손·물체로 정렬한 뒤 트레이에 놓고 안정성 확인 |
+| `/deux_sim/grasp` | `deux_sim_msgs/srv/Grasp` | 집기 정렬과 파지 모두 완료 |
+
+오른손으로 콜라를 집어 트레이에 놓으려면 아래 명령을 순서대로 호출하고 각 응답의 `success`를 확인한다.
+
+```bash
+ros2 service call /deux_sim/grasp deux_sim_msgs/srv/Grasp "{side: right, object: cola}"
+ros2 service call /deux_sim/align_place deux_sim_msgs/srv/Tool "{side: right, object: cola}"
+ros2 service call /deux_sim/place deux_sim_msgs/srv/Tool "{side: right, object: cola}"
+```
+
+Python에서는 예를 들어 `node.create_client(Tool, "/deux_sim/place")`로 만든 클라이언트에 `Tool.Request(side="right", object="cola")`를 전달한다. 잘못된 인자나 다른 도구 실행 중의 요청은 즉시 거절하며, 실행 실패나 중단 사유는 `message`로 반환한다. 통신 오류로 결과를 확인할 수 없으면 재시도하기 전에 손과 물체 상태를 확인한다. 외부 ROS 워크스페이스에도 갱신된 `deux_sim_msgs`를 빌드하고 source해야 한다.
+
+### 접수 즉시 응답하는 도구 서비스
+
+`grasp/right/cola`는 오른손 콜라 정렬과 집기를 한 도구로 실행한다. 정렬에 실패하면 집기를 시작하지 않는다. 서비스로 호출하려면 다음 명령을 사용한다.
+
+```bash
+ros2 service call /deux_sim/grasp/right/cola std_srvs/srv/Trigger '{}'
+```
+
+이 방식은 다섯 동작 모두에 적용된다. 응답의 `serial`과 `/deux_sim/tool_status`의 `last.serial`이 일치할 때 `last.how`가 `finished`인지 확인한다. GUI 루틴 실행 중에는 외부 관절 명령을 적용하지 않는다. 외부 제어는 `/deux_sim/release_control` (Trigger)로 해제한다.
+
+계획의 `steps`에도 같은 도구 ID를 쓴다. 예를 들어 `[grasp/right/cola, align_place/right/cola, place/right/cola]`는 콜라를 집어 트레이에 놓는다. 계획 상태에서 `grasp`는 한 단계로 집계된다. 손은 `left` 또는 `right`, 물체는 `cola` 또는 `gopizza`를 지정한다.
 
 ### 라이브 MCAP 기록
 
@@ -48,11 +93,9 @@ ROS_DOMAIN_ID=80 ros2 bag record -s mcap -o deux_pick \
 
 ### 에이전트의 전체 계획 실행
 
-에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 기존 도구 서비스에서 `/deux_sim/`을 뺀 이름이다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
+에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 `grasp/right/cola`처럼 동작·손·물체를 포함한 도구 ID다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
 
 ```bash
-docker exec -it deux-sim-ros bash
-source /ws/install/setup.bash
 ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
   "{plan_id: order-001, steps: [align_pick/right/cola, pick/right/cola, align_place/right/cola, place/right/cola]}"
 ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
@@ -60,7 +103,7 @@ ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
 
 서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 running, preempting, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
 
-실행 중 일반 제출은 busy로 거절된다. 같은 ID와 같은 단계 목록을 재전송하면 중복 실행하지 않는다. ID 기록은 현재 시뮬레이터 프로세스 수명 동안 유지된다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+실행 중 일반 제출은 busy로 거절된다. 같은 `plan_id`, 같은 순서의 `steps`, 같은 `replaces_plan_id`로 재전송하면 중복 실행하지 않는다. ID 기록은 현재 시뮬레이터 프로세스 수명 동안 유지된다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
 
 ### 실행 중 계획 교체
 
@@ -77,3 +120,17 @@ ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
 - 트레이 이동은 파지를 유지한 상태에서 위치 목표를 고정하고 베이스·리프트 속도가 안정될 때까지 기다린다. 고피자 운반 자세로 손목을 돌리는 중이면 해당 자세 전환을 먼저 마친다.
 - 놓기 하강 중에는 지지 전이면 파지를 유지해 멈춘다. 트레이 지지를 감지해 손을 열기 시작한 뒤에는 놓기와 안정성 검사를 끝낸다.
 - 교체 후 상태 메시지의 `previous`에는 기존 ID, `preempted`, 완료 개수, 마지막 단계와 양손 접촉 물체가 들어간다. 새 도구는 인계된 장면에서 자체 실행 조건을 검사한다. 손 접촉이나 정지 확인이 실패하면 기존 계획은 failed가 되고 새 계획은 시작하지 않는다. 이때 `replacement_id`와 `replacement_error`를 확인한다.
+
+
+## 서비스 검증 재현
+
+시뮬레이터와 브리지를 실행한 상태에서 **호스트의 저장소 루트**에서 실행한다. 두 검사는 오른손과 콜라를 사용한다. 각 테스트를 시작하기 전에 호스트에서 아래의 `./ctl reset`을 실행해 장면을 초기화한다.
+
+```bash
+./ctl reset
+docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -' < tests/check_tool_services.py
+./ctl reset
+docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -' < tests/check_grasp_service.py
+```
+
+첫 검사는 네 개별 서비스의 완료 응답을 확인한다. 두 번째 검사는 복합 집기의 완료와 잘못된 손 이름, 실행 중 다른 요청, 물체를 쥔 상태의 재집기가 거부되는지 확인한다. 두 스크립트는 성공 시 종료 코드 0을 반환한다. [손·물체별 검증 결과](../README.md#시뮬레이션-검증-결과)

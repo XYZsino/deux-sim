@@ -1,4 +1,5 @@
 """ROS Jazzy topic interface for the running DEUX GUI."""
+from functools import partial
 import json
 import math
 import os
@@ -7,6 +8,8 @@ import time
 
 import numpy as np
 import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.task import Future
 from rclpy.node import Node
 from builtin_interfaces.msg import Time
 from std_msgs.msg import Header, String
@@ -20,8 +23,8 @@ from deux_hand_msgs.msg import HandCtlMessage
 from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
-from deux_sim_msgs.srv import SubmitPlan
-from plan_executor import TOOLS
+from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool
+from tool_catalog import TOOLS
 
 CAMS=("zed2i_left","left_wrist_rgb","right_wrist_rgb")
 PREFIX=("/camera","/wrist_left","/wrist_right")
@@ -41,8 +44,14 @@ class LiveNode(Node):
         self.plan_pub = self.create_publisher(String, "/deux_sim/plan_status", durable)
         self.previous_plan = None
         self.create_service(SubmitPlan, "/deux_sim/submit_plan", self.submit_plan)
-        for path, name in TOOLS.items():
-            self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(name))
+        self.pending_tool = None
+        group = ReentrantCallbackGroup()
+        for action in sorted({tool.action for tool in TOOLS.values()}):
+            service_type = Grasp if action == "grasp" else Tool
+            self.create_service(service_type, "/deux_sim/" + action,
+                                partial(self.run_tool, action), callback_group=group)
+        for path in TOOLS:
+            self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(path))
         self.last_warning=0
         self.clock_pub=self.create_publisher(Clock,"/clock",10)
         self.joints={k:self.create_publisher(JointState,k,10) for k in
@@ -74,18 +83,46 @@ class LiveNode(Node):
 
     def tool_callback(self,name):
         def start(req,res):
-            # Check and dispatch together on the live thread so competing clients cannot queue two tools.
-            code = f'print(json.dumps(deux_sim_io.start_tool(live,{name!r})))'
             try:
-                reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code="import json; "+code),timeout=5)
-                result=json.loads(reply["stdout"]) if reply["ok"] else reply
-                res.success=result["ok"]
-                res.message=json.dumps(result)
+                result = self.start_tool(name)
+                res.success = result["ok"]
+                res.message = json.dumps(result)
             except Exception as exc:
                 res.success=False
                 res.message=str(exc)
             return res
         return start
+
+    def start_tool(self, name):
+        code = (f"import json, sys; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
+                f"import deux_sim_io; print(json.dumps(deux_sim_io.start_tool(live,{name!r})))")
+        reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code), timeout=5)
+        return json.loads(reply["stdout"]) if reply["ok"] else reply
+
+    async def run_tool(self, action, req, res):
+        path = f"{action}/{req.side}/{req.object}"
+        if path not in TOOLS:
+            res.message = "Expected side left/right and object cola/gopizza."
+            return res
+        if self.pending_tool:
+            res.message = "Tool already running."
+            return res
+        try:
+            started = self.start_tool(path)
+            if not started["ok"]:
+                res.message = started["error"]
+                return res
+            future = Future()
+            self.pending_tool = (started["pid"], started["serial"], future)
+            try:
+                result = await future
+            finally:
+                self.pending_tool = None
+            res.success = result["how"] == "finished"
+            res.message = result.get("error") or result["how"]
+        except Exception as exc:
+            res.message = str(exc)
+        return res
 
     def queue(self,key,value):
         self.pending[key]=value
@@ -111,14 +148,24 @@ class LiveNode(Node):
               or (i==0 and self.depth.get_subscription_count())]
         commands=list(self.pending.items())
         self.pending.clear()
-        code=(f'import sys,json; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
-              f'import deux_sim_io,plan_executor; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r}),plan=plan_executor.status(live))))')
+        serial = self.pending_tool[1] if self.pending_tool else None
+        code=(f'import sys,json,os; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
+              f'import deux_sim_io,plan_executor; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r}),plan=plan_executor.status(live),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
         try:
             reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code=code),timeout=8)
             if not reply["ok"]:raise RuntimeError(reply["error"])
             s=json.loads(reply["stdout"])
+            if self.pending_tool:
+                pid, _, future = self.pending_tool
+                if not future.done():
+                    if s["pid"] != pid:
+                        future.set_exception(RuntimeError("Simulator restarted during tool execution."))
+                    elif s["tool_result"]:
+                        future.set_result(s["tool_result"])
             self.publish_sample(s,cams)
         except Exception as exc:
+            if self.pending_tool and not self.pending_tool[2].done():
+                self.pending_tool[2].set_exception(RuntimeError(f"Tool outcome unavailable: {exc}"))
             if time.monotonic()-self.last_warning>3:
                 self.get_logger().warning(str(exc))
                 self.last_warning=time.monotonic()

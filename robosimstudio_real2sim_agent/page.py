@@ -88,8 +88,10 @@ class LiveSession(StudioSession):
         if not names:
             return
 
+        tools = self.host.ns.get("routine_tools", {})
+
         def add_run(name: str) -> None:
-            button = gui.add_button(f"Run {name}")
+            button = gui.add_button(f"Run {tools[name].label if name in tools else name}")
             button.on_click(lambda _event, name=name: self.host.clicks.put(("play", name)))
             self.buttons[name] = button
 
@@ -97,10 +99,8 @@ class LiveSession(StudioSession):
         for name in names:
             if name.startswith("layout_") and "/" in name:
                 group = "Layout"
-            elif name.startswith("Align: "):
-                group = "Align"
-            elif name.startswith("Place "):
-                group = "Place"
+            elif name in tools and tools[name].group:
+                group = tools[name].group
             else:
                 add_run(name)
                 continue

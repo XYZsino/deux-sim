@@ -1,13 +1,6 @@
 """Run an ordered plan on the same simulation thread as the GUI routines."""
 
-TOOLS = {
-    f"{prefix}{action}/{side}/{kind}": ("Align: " if prefix else "") + phrase
-    for side in ("left", "right")
-    for kind, word in (("cola", "coke"), ("gopizza", "pizza"))
-    for action, phrase in (("pick", f"Pick up the {word} with your {side} hand."),
-                           ("place", f"Place the {word} on the tray with your {side} hand."))
-    for prefix in ("", "align_")
-}
+from tool_catalog import TOOLS
 
 
 def status(live):
@@ -35,7 +28,7 @@ def submit(live, plan_id, steps, replaces_plan_id=""):
         return True, "Already accepted."
     routines = live.routines()
     for step in steps:
-        if TOOLS.get(step) not in routines:
+        if step not in TOOLS or step not in routines:
             return False, f"Unavailable tool: {step}"
     state = dict(plan_id=plan_id, state="running", step_index=0, step=steps[0],
                  total=len(steps), completed=0, error="")
@@ -58,7 +51,7 @@ def submit(live, plan_id, steps, replaces_plan_id=""):
                         break
                     active.update(step_index=index, step=step)
                     try:
-                        yield from routines[TOOLS[step]](
+                        yield from routines[step](
                             live.sim, live.session, stopping=lambda: live.pending_plan is not None)
                     except ToolStopped:
                         if not live.pending_plan:

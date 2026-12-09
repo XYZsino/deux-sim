@@ -1,5 +1,4 @@
 """Place a physically grasped DEUX item on the delivery tray."""
-from functools import partial
 from handoff import settle
 
 import mujoco
@@ -136,7 +135,4 @@ def install(origin, route, tray, contacts):
                 p.aim(*p.ik.ee_pose(sim.state),moving=False)
                 p.suspended = prior
 
-    return {prefix+f"Place the {word} on the tray with your {side} hand.":
-            partial(execute,side,kind,align)
-            for prefix,align in (("Align: ",True),("",False))
-            for kind,word in (("gopizza","pizza"),("cola","coke")) for side in ("left","right")}
+    return execute

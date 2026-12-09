@@ -1,6 +1,5 @@
 """Instruction-conditioned demonstration retrieval for the DEUX pickup counter."""
 import json
-from functools import partial
 from handoff import settle
 from pathlib import Path
 
@@ -43,14 +42,14 @@ def catalog():
     bank = {}
     for meta in json.loads((DATA / "index.json").read_text()):
         entry = (DATA/meta["file"], np.array(meta["pos"]), np.deg2rad(meta["yaw"]), meta)
-        bank.setdefault(meta["instruction"], []).append(entry)
+        bank.setdefault((meta["side"], meta["target"].split("_")[0]), []).append(entry)
     return bank
 
 
 def install(bank, origin, height, contacts):
     ready = {}
 
-    def execute(command, align, sim, session, stopping=None):
+    def execute(side, kind, align, sim, session, stopping=None):
         solver = sim.pipeline.solver
         m, d = solver.mj_model, solver.mj_data
         if sim.step_count == 0:
@@ -59,9 +58,8 @@ def install(bank, origin, height, contacts):
             solver._update_mjc_data(d, sim.model, sim.state)
             d.qacc_warmstart[:] = 0
             mujoco.mj_forward(m, d)
+        command = (side, kind)
         entries = bank[command]
-        side = entries[0][3]["side"]
-        kind = entries[0][3]["target"].split("_")[0]
         panels = list(session.arms.values())
         interval = solver.update_data_interval
         suspended = [p.suspended for p in panels]
@@ -158,5 +156,4 @@ def install(bank, origin, height, contacts):
                 panel.aim(*panel.ik.ee_pose(sim.state),moving=False)
                 panel.suspended = prior
 
-    return {prefix+cmd:partial(execute,cmd,align) for cmd in bank
-            for prefix,align in (("Align: ",True),("",False))}
+    return execute

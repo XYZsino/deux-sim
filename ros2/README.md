@@ -68,6 +68,51 @@ ros2 service call /deux_sim/place deux_sim_msgs/srv/Tool "{side: right, object: 
 
 Python에서는 예를 들어 `node.create_client(Tool, "/deux_sim/place")`로 만든 클라이언트에 `Tool.Request(side="right", object="cola")`를 전달한다. 잘못된 인자나 다른 도구 실행 중의 요청은 즉시 거절하며, 실행 실패나 중단 사유는 `message`로 반환한다. 통신 오류로 결과를 확인할 수 없으면 재시도하기 전에 손과 물체 상태를 확인한다. 외부 ROS 워크스페이스에도 갱신된 `deux_sim_msgs`를 빌드하고 source해야 한다.
 
+### 관측과 팔 조작을 조합하는 서비스
+
+Python 에이전트에서 `deux_sim_msgs.srv`의 아래 타입으로 ROS 클라이언트를 만든다. 서비스 이름 앞에는 `/deux_sim/`을 붙인다. 각 응답의 `success`와 `message`를 확인한 뒤 다음 동작을 결정한다. 이 서비스들은 인자가 있는 개별 호출이며, `submit_plan.steps`는 기존 도구 ID 목록을 받는다.
+
+| 서비스 (타입) | 입력 | 성공 시 결과 |
+|---|---|---|
+| `solve_ik` (SolveIK) | `side`, 손목의 목표 `target` (Pose) | cuRobo가 독립적으로 계산한 관절각 7개(rad). 팔은 움직이지 않는다. |
+| `plan_motion` (PlanMotion) | `side`, 같은 `target` | IK 후보를 구하고 B-spline 궤적을 최적화해 각 웨이포인트의 관절각과 시간을 반환한다. 사전에 `solve_ik`를 호출할 필요가 없다. |
+| `execute_trajectory` (ExecuteTrajectory) | `side`, `trajectory` (JointTrajectory) | 관절 한계, 속도, 시작 자세 및 현재 장면에서의 충돌을 확인한 뒤 시간 지정 경로를 실행한다. 최종 관절 오차가 각 0.035 rad 이내일 때 완료된다. |
+| `localize_object` (LocalizeObject) | `object` 인스턴스 이름, `camera` | 가시 표면의 대표 위치(m)와 사용한 픽셀 수. 시뮬레이터의 인스턴스 분할 영상과 같은 프레임의 깊이를 사용한다. |
+| `move_to_pose` (MoveToPose) | `side`, 같은 `target` | 같은 cuRobo 계획 및 실행 경로를 거친 후 관절 오차 및 측정한 손목 자세 오차(1 cm, 0.06 rad 이내)를 확인한다. |
+| `close_gripper` (CloseGripper) | `side` | 손의 닫기 프리셋을 적용하고 손가락 자세 또는 대상 접촉을 확인한다. 물체가 들렸는지는 별도로 확인해야 한다. |
+
+위치와 자세는 `base_link` 기준이다. 자세는 `/deux/{side}/ee_pose`와 같은 손목 프레임을 사용하며 방향은 단위 쿼터니언(x, y, z, w)이다. 팔 관절 순서는 선택한 팔의 1~7번이다. 계획 모델은 URDF의 관절 속도 한계와 0.8 rad/s 중 작은 값을 사용한다. 외부 위치 궤적은 1 rad/s(수치 허용치 1%), 시작 오차 0.05 rad 이내만 허용한다.
+
+물체는 `cola`, `cola_2`, `gopizza`, `gopizza_2` 중에서 지정한다. 기본 카메라는 `right_wrist_rgb`이며 `left_wrist_rgb`와 `zed2i_left`도 지정할 수 있다. 물체가 가려져 유효한 깊이 픽셀이 없으면 실패한다. 예를 들어 초기 장면에서 왼쪽 손목 카메라로 콜라를 찾는 명령은 다음과 같다.
+
+```bash
+ros2 service call /deux_sim/localize_object deux_sim_msgs/srv/LocalizeObject "{object: cola, camera: left_wrist_rgb}"
+```
+
+#### cuRoboV2-Fast 설치와 계획 실행
+
+`solve_ik`, `plan_motion`, `move_to_pose`는 **시뮬레이터 호스트**의 Python 환경에서 GPU를 사용한다. Linux aarch64, NVIDIA GB10, Python 3.12, CUDA 13에서 검증했다. 아래는 이 환경에서 저장소 루트의 Bash로 실행하는 명령이다. ARM64에서 휠이 없는 `embreex`는 선택적 CPU 광선 추적 모듈이며 이 계획 경로에서 사용하지 않는다.
+
+```bash
+uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cu130 'torch==2.14.1+cu130'
+uv pip install --python .venv/bin/python --excludes <(echo 'embreex; platform_machine == "aarch64"') -r requirements-planner-cu13.txt
+```
+
+호스트 시뮬레이터를 새로 시작하고 별도 터미널에서 브리지를 실행한다. `plan_motion → execute_trajectory`가 기본 호출 순서다. `plan_motion`은 시뮬레이터를 움직이지 않으며 `move_to_pose`는 한 요청에서 계획과 실행을 마친다. 첫 요청은 GPU 커널 컴파일 때문에 오래 걸릴 수 있다. [cuRoboV2-Fast 릴리스](https://github.com/NVlabs/curobo/releases/tag/v0.9.0)
+
+플래너는 요청 시점의 리프트 자세를 기준으로 한쪽 팔의 경로를 계산한다. 카운터·트레이·반대쪽 팔은 충돌 박스로, 움직이는 팔과 손은 충돌 구로 표현한다. 파지가 확인된 물체는 손목과 함께 움직이는 충돌 형상으로 포함하고 질량·무게중심·관성을 갱신한다. 실행기는 최적화된 중간 웨이포인트와 시각을 받아 제어 틱 사이를 선형 보간한다. 계획 반환 전과 실행 시작 전에는 MuJoCo 장면에서도 경로를 샘플링해 접촉을 검사한다. 계획 이후 장애물이 계속 움직이는 상황에서의 회피는 검증 범위 밖이다.
+
+#### 시뮬레이션 검증
+
+기본 장면에서 ROS 2로 손목 방향을 유지하며 3.5 cm 상승을 요청했다. 고정한 의존성을 설치하고 시뮬레이터를 새로 시작한 실행에서 오른팔은 34개 웨이포인트(0.652초)를 따라갔고 최종 위치 오차는 3.8 mm였다. ROS 관절 상태를 첫 실행 샘플 시각에 맞춰 시간 보간한 계획과 비교한 RMS 오차는 0.0069 rad였다. 왼팔의 최종 오차는 4.2 mm였다. 기존 `grasp`로 오른손에 콜라를 집은 뒤에도 3.5 cm 상승을 계획·실행했고, 최종 오차 4.2 mm와 콜라 접촉 유지를 확인했다. 같은 장면에서 콜라를 오른손 경로의 시작점에 겹치게 한 검사에서는 동일 목표의 재계획이 실패했고, 장애물이 생기기 전에 만든 궤적도 실행 직전 손바닥과 콜라의 충돌 검사에서 거부됐다. 이 수치는 해당 장면의 개별 실행 결과다.
+
+[Python 호출 예제 및 검증](../tests/check_manipulation.py)은 현재 손목 자세에서 3.5 cm 위로 이동하고 원위치로 돌아오며, 손가락 움직임과 물체 관측을 확인한다. 변경된 인터페이스는 브리지를 종료한 후 `./ros2/start`로 다시 빌드한다. 호스트의 저장소 루트에서 아래 명령을 실행한다.
+
+```bash
+./ctl reset
+docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -' < tests/check_manipulation.py
+```
+
 ### 접수 즉시 응답하는 도구 서비스
 
 `grasp/right/cola`는 오른손 콜라 정렬과 집기를 한 도구로 실행한다. 정렬에 실패하면 집기를 시작하지 않는다. 서비스로 호출하려면 다음 명령을 사용한다.

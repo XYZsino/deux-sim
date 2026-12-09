@@ -1,0 +1,5 @@
+string side
+trajectory_msgs/JointTrajectory trajectory
+---
+bool success
+string message

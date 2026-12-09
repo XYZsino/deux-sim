@@ -24,6 +24,9 @@ from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
 from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool
+from deux_sim_msgs.srv import CloseGripper, ExecuteTrajectory, LocalizeObject, MoveToPose, PlanMotion, SolveIK
+from rosidl_runtime_py.convert import message_to_ordereddict
+from rosidl_runtime_py.set_message import set_message_fields
 from tool_catalog import TOOLS
 
 CAMS=("zed2i_left","left_wrist_rgb","right_wrist_rgb")
@@ -50,6 +53,11 @@ class LiveNode(Node):
             service_type = Grasp if action == "grasp" else Tool
             self.create_service(service_type, "/deux_sim/" + action,
                                 partial(self.run_tool, action), callback_group=group)
+        for action, service in (("solve_ik", SolveIK), ("plan_motion", PlanMotion),
+                                ("execute_trajectory", ExecuteTrajectory), ("move_to_pose", MoveToPose),
+                                ("localize_object", LocalizeObject), ("close_gripper", CloseGripper)):
+            self.create_service(service, "/deux_sim/" + action,
+                                partial(self.manipulation, action), callback_group=group)
         for path in TOOLS:
             self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(path))
         self.last_warning=0
@@ -112,14 +120,39 @@ class LiveNode(Node):
             if not started["ok"]:
                 res.message = started["error"]
                 return res
-            future = Future()
-            self.pending_tool = (started["pid"], started["serial"], future)
-            try:
-                result = await future
-            finally:
-                self.pending_tool = None
-            res.success = result["how"] == "finished"
-            res.message = result.get("error") or result["how"]
+            await self.wait_for_tool(started, res)
+        except Exception as exc:
+            res.message = str(exc)
+        return res
+
+    async def wait_for_tool(self, started, res):
+        future = Future()
+        self.pending_tool = (started["pid"], started["serial"], future)
+        try:
+            result = await future
+        finally:
+            self.pending_tool = None
+        res.success = result["how"] == "finished"
+        res.message = result.get("error") or result["how"]
+
+    async def manipulation(self, action, req, res):
+        try:
+            if self.pending_tool and action != "localize_object":
+                raise RuntimeError("Tool already running")
+            args = json.dumps(message_to_ordereddict(req), allow_nan=False)
+            code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
+                    f"import manipulation; print(json.dumps(manipulation.dispatch(live,{action!r},json.loads({args!r}))))")
+            timeout = 300 if action in ("solve_ik", "plan_motion", "move_to_pose") else 30
+            reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code, timeout=timeout), timeout=timeout)
+            if not reply["ok"]:
+                raise RuntimeError(reply["error"].strip().splitlines()[-1])
+            value = json.loads(reply["stdout"].strip().splitlines()[-1])
+            if "serial" in value:
+                await self.wait_for_tool(value, res)
+            else:
+                set_message_fields(res, value)
+                res.success = True
+                res.message = "finished"
         except Exception as exc:
             res.message = str(exc)
         return res

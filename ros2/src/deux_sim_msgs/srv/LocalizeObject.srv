@@ -1,0 +1,7 @@
+string object
+string camera
+---
+bool success
+string message
+geometry_msgs/Point position
+uint32 pixels

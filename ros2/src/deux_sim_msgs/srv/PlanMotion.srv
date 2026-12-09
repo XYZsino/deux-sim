@@ -1,0 +1,6 @@
+string side
+geometry_msgs/Pose target
+---
+bool success
+string message
+trajectory_msgs/JointTrajectory trajectory

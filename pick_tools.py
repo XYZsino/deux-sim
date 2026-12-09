@@ -30,6 +30,14 @@ class HeldGripper(Gripper):
             self.panel.gripper = self.original
 
 
+def held_objects(live, side):
+    contacts = live.ns["hand_contacts"](live.sim)[side]
+    holding = isinstance(live.session.arms[side].gripper, HeldGripper)
+    if (holding and len(contacts) != 1) or (contacts and not holding):
+        raise ValueError("Cannot plan from an unconfirmed grasp or hand contact")
+    return contacts
+
+
 def yaw(body):
     return np.arctan2(body.xmat[3], body.xmat[0])
 

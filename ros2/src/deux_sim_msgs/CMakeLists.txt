@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.8)
 project(deux_sim_msgs)
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
-rosidl_generate_interfaces(${PROJECT_NAME} "srv/SubmitPlan.srv" "srv/Grasp.srv" "srv/Tool.srv")
+find_package(geometry_msgs REQUIRED)
+find_package(trajectory_msgs REQUIRED)
+rosidl_generate_interfaces(${PROJECT_NAME} "srv/SubmitPlan.srv" "srv/Grasp.srv" "srv/Tool.srv"
+  "srv/SolveIK.srv" "srv/PlanMotion.srv" "srv/ExecuteTrajectory.srv"
+  "srv/MoveToPose.srv" "srv/CloseGripper.srv" "srv/LocalizeObject.srv"
+  DEPENDENCIES geometry_msgs trajectory_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

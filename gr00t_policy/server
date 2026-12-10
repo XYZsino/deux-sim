@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+src=${GROOT_SRC:-"$root/run/Isaac-GR00T"}
+revision=65cc4a192e6d084650d97747308b6a8deb790722
+if [[ $(git -C "$src" rev-parse HEAD) != "$revision" ]] || ! git -C "$src" diff --quiet HEAD -- gr00t; then
+    echo "Expected Isaac-GR00T at clean revision $revision in $src" >&2
+    exit 1
+fi
+export PYTHONPATH="$src${PYTHONPATH:+:$PYTHONPATH}"
+python_bin=${GROOT_PYTHON:-python}
+checkpoint=$("$python_bin" -c 'from huggingface_hub import snapshot_download; print(snapshot_download("2sin0/deux_cola_clean500_bbox_tcfm", revision="766220a31d1fe5dd557b2605c3da383f9a6649a5"))')
+exec "$python_bin" -u -m gr00t.eval.run_gr00t_server --model-path "$checkpoint" --embodiment-tag new_embodiment --host 127.0.0.1 --port "${GROOT_PORT:-5555}"

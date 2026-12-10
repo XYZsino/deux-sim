@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import os
 import time
+from camera_models import rgb_render_spec, sensor_rgb, wrist_lens
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -112,21 +113,28 @@ class Adapter:
             wrist = pose(side+"_arm_hand")
             ee[side] = np.r_[inv.apply(wrist[:3]-base[:3]),(inv*Rotation.from_quat(wrist[3:])).as_quat()].tolist()
         calibration = {}
+        distortion = {}
         for i in cameras:
             name=CAMERAS[i]
             if name not in self.rigs:
                 cam=replace(sim._camera_for(name),channels=("rgb","depth") if i==0 else ("rgb",))
-                self.rigs[name]=cam,sim.make_renderer("gl",cameras=[cam],msaa=0)
+                self.rigs[name]=cam,sim.make_renderer("gl",cameras=[rgb_render_spec(cam)],msaa=0)
             cam,rig=self.rigs[name]
             frame=rig.render(state)[name]
+            frame["rgb"] = sensor_rgb(cam, frame["rgb"][..., :3])
             for field,data in frame.items():
                 if field in ("rgb","depth"): np.asarray(data).tofile(Path(buffer)/(name+field))
-            calibration[name]=cam.intrinsics.ravel().tolist()
+            k = cam.intrinsics.copy()
+            if i:
+                focal, k1, k2 = wrist_lens()
+                k[0, 0] = k[1, 1] = focal
+                distortion[name] = [k1, k2, 0., 0.]
+            calibration[name] = k.ravel().tolist()
         current = self.live.script_meta.get(id(self.live.script[0]),{}) if self.live.script else {}
         tool = dict(running={k:current[k] for k in ("serial","name","steps") if k in current},
                     last=self.live.last_script)
         return dict(tool=tool,time=sim.time,names=self.names,q=state.joint_q.numpy()[self.q].tolist(),
-                    v=state.joint_qd.numpy()[self.v].tolist(),ee=ee,calibration=calibration,errors=errors)
+                    v=state.joint_qd.numpy()[self.v].tolist(),ee=ee,distortion=distortion,calibration=calibration,errors=errors)
 
 adapter=None
 def exchange(live, commands, cameras, buffer):

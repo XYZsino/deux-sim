@@ -263,8 +263,9 @@ class LiveNode(Node):
         for i in cams:
             name=CAMS[i];header=Header(stamp=stamp,frame_id=name+"_optical")
             k=s["calibration"][name]
-            self.info[i].publish(CameraInfo(header=header,width=640,height=480,distortion_model="plumb_bob",
-                k=k,d=[0.]*5,r=np.eye(3).ravel().tolist(),p=np.c_[np.reshape(k,(3,3)),np.zeros(3)].ravel().tolist()))
+            distortion = s.get("distortion", {}).get(name)
+            self.info[i].publish(CameraInfo(header=header,width=640,height=480,distortion_model="equidistant" if distortion else "plumb_bob",
+                k=k,d=distortion or [0.]*5,r=np.eye(3).ravel().tolist(),p=np.c_[np.reshape(k,(3,3)),np.zeros(3)].ravel().tolist()))
             if self.rgb[i].get_subscription_count():
                 self.rgb[i].publish(Image(header=header,width=640,height=480,encoding="rgb8",step=1920,
                     data=(Path(BUFFER)/(name+"rgb")).read_bytes()))

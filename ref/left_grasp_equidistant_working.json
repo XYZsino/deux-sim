@@ -21,13 +21,14 @@
   "interleaved_rms_px": 1.865534176335417,
   "episode9_thumb_rms_px": 1.8653874163505668,
   "episode9_thumb_samples": 640,
+  "lens_model": "M27210H08",
   "rectified_output": {
-    "fx": 90.0,
-    "fy": 90.0,
+    "fx": 70.53079228338602,
+    "fy": 70.53079228338602,
     "cx": 320.0,
     "cy": 240.0
   },
-  "status": "working ray model installed via explicit 90px pinhole rectification; thumb-region validation only",
+  "status": "working ray model installed via explicit 160-degree diagonal pinhole rectification; thumb-region validation only",
   "selection_reason": "Fixed supplied CAD lens origin; lower held-out thumb error than pinhole; offset variants hit arbitrary translation bounds",
   "limitations": [
     "Same local thumb region in train and held-out episode; no image-edge validation",

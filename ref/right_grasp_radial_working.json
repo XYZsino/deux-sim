@@ -23,7 +23,7 @@
   "height": 480,
   "cx": 320.0,
   "cy": 240.0,
-  "status": "working ray model installed in main renderer via explicit 90 px pinhole rectification; not full-image calibrated",
+  "status": "working ray model installed in main renderer via explicit 160-degree diagonal pinhole rectification; not full-image calibrated",
   "selection_reason": "Retain original CAD lens origin; free-offset fit offers little improvement on independent episode",
   "evidence": [
     "run/plumb_line/used_edges.png",
@@ -37,9 +37,10 @@
     "Only thumb region validated on episode9; other links and image edges remain unvalidated",
     "Do not pass radial f directly to a pinhole renderer; rectify references or remap rendered rays"
   ],
+  "lens_model": "M27210H08",
   "rectified_output": {
-    "fx": 90.0,
-    "fy": 90.0,
+    "fx": 70.53079228338602,
+    "fy": 70.53079228338602,
     "cx": 320.0,
     "cy": 240.0,
     "width": 640,

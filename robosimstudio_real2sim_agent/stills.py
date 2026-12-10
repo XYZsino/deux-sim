@@ -22,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from camera_models import rgb_render_spec, sensor_rgb
 import numpy as np
 
 __all__ = [
@@ -113,7 +114,7 @@ def to_uint8(rgb: Any) -> np.ndarray:
 def render_still(sim: Any, cam: Any) -> np.ndarray:
     """The scene's current state through ``cam``, as RGB ``uint8``. Syncs the sim first."""
     sim.sync()
-    return to_uint8(sim.render(cam)["rgb"][..., :3])
+    return sensor_rgb(cam, to_uint8(sim.render(rgb_render_spec(cam))["rgb"][..., :3]))
 
 
 BROWSER_TIMEOUT = 10.0

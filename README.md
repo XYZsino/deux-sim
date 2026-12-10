@@ -33,6 +33,65 @@ uv pip install -r requirements.txt
 
 손목 카메라로 콜라의 위치를 찾을 수 있다. GPU 호스트에 cuRoboV2-Fast를 추가 설치하면 에이전트가 `plan_motion` 한 번으로 목표 손목 자세까지의 IK와 궤적 최적화를 수행하고, `execute_trajectory`로 결과를 실행할 수 있다. [관측과 팔 조작 서비스 및 Python 예제](ros2/README.md#관측과-팔-조작을-조합하는-서비스)
 
+## 집기 에피소드 수집
+
+패키지에 포함된 `layouts/<layout>/<side>_<object>` 하나를 헤드리스 시뮬레이터에서 재생해 LeRobot v2.1 데이터셋으로 저장한다. 기본 장면을 사용하고, Linux 호스트에 EGL과 `ffprobe`(FFmpeg)를 준비한다. 새 출력 디렉터리를 지정한다.
+
+```bash
+uv pip install -r requirements-collect.txt
+MUJOCO_GL=egl .venv/bin/python collect_episode.py layout_1/right_cola run/collection-right-cola
+```
+
+수집기는 50 Hz 원본 명령을 30 Hz에서 직전 목표값 유지 방식으로 재생한다. 각 행은 제어 직전의 관측과 이어지는 한 주기에 적용할 명령을 담는다. 관절 순서는 `meta/info.json`의 `names`를 따른다. 베이스 x·y와 리프트는 m, 나머지 축은 rad다.
+
+| 필드 | 의미 |
+|---|---|
+| `action`, `observation.state` | 40축 절대 목표와 같은 시점의 실제 관절값 |
+| `action.ee_{left,right}_base` | 목표 관절값의 순기구학으로 계산한 손목 자세 |
+| `observation.ee_{left,right}_base` | 관측 관절값에서 얻은 손목 자세. EE 양쪽 모두 해당 자세의 `base_link` 기준이며 순서는 x, y, z, qx, qy, qz, qw |
+| `observation.images.*` | 정면 RGB·깊이, 좌우 손목 RGB, 정면 목표 bbox. 같은 물리 상태에서 렌더링한 640×480 영상 5개 |
+| `timestamp`, `frame_index` | 에피소드 시작부터의 시뮬레이션 시간(초)과 0부터 시작하는 영상 프레임 번호 |
+
+깊이 영상은 0~5 m를 0~255 밝기로 변환한 H.264 시각화이며, 미검출 픽셀은 0이다. bbox는 매 프레임에서 보이는 목표 인스턴스의 영역을 둘러싼다. 목표가 완전히 가려진 프레임에는 상자를 그리지 않는다.
+
+출력의 `data/`에는 Parquet, `videos/`에는 MP4가 저장된다. `meta/episodes.jsonl`의 `success`는 마지막 시점에 지정한 손이 목표 물체와 접촉하고 시작 높이보다 4.5 cm 넘게 들었는지 나타낸다. 실패 시연도 이 필드로 구분한다. 수집기는 저장 전 시간 간격, 쿼터니언 길이, Parquet 행 수와 영상별 디코딩 프레임 수를 검사한다.
+
+## GR00T 정책으로 오른손 콜라 집기
+
+정책 서버와 DEUX 시뮬레이터를 같은 호스트의 별도 Python 환경에서 실행한다. 서버는 `2sin0/deux_cola_clean500_bbox_tcfm`의 리비전 `766220a31d1fe5dd557b2605c3da383f9a6649a5`를 사용한다. 첫 실행에서는 체크포인트와 Cosmos 백본을 Hugging Face 캐시에 내려받는다.
+
+서버 소스를 준비한다. 아래 명령은 프로젝트 루트 기준이다.
+
+```bash
+mkdir -p run
+git clone https://github.com/NVIDIA/Isaac-GR00T.git run/Isaac-GR00T
+git -C run/Isaac-GR00T checkout --detach 65cc4a192e6d084650d97747308b6a8deb790722
+```
+
+DGX Spark에서는 아래처럼 GR00T 환경을 준비하고 서버를 시작한다. 이미 동일 커밋의 GR00T 환경이 있으면 `GROOT_SRC`와 `GROOT_PYTHON`을 지정해 재사용할 수 있다. 다른 GPU의 설치 순서는 [해당 커밋의 배포 안내](https://github.com/NVIDIA/Isaac-GR00T/blob/65cc4a192e6d084650d97747308b6a8deb790722/scripts/deployment/README.md)를 따른다.
+
+```bash
+(cd run/Isaac-GR00T && bash scripts/deployment/spark/install_deps.sh)
+source run/Isaac-GR00T/.venv/bin/activate
+source run/Isaac-GR00T/scripts/activate_spark.sh
+./gr00t_policy/server
+```
+
+서버가 준비되면 두 번째 터미널에서 아래 명령을 실행한다. 클라이언트는 헤드리스 시뮬레이터를 열고 30 Hz로 진행한다. 기본 포트는 로컬 5555이며 서버의 `GROOT_PORT`와 클라이언트의 `--port`로 변경할 수 있다.
+
+```bash
+uv pip install --python .venv/bin/python -r requirements-policy.txt
+MUJOCO_GL=egl .venv/bin/python run_gr00t.py --layout layout_1/right_cola --steps 150 --horizon 10
+```
+
+정면과 두 손목 RGB는 매 요청마다 갱신하고, 초록 bbox가 있는 첫 정면 영상은 고정한다. 모델은 오른팔·손가락 7축씩과 base 기준 손목 `xyz + rot6d`를 관측한다. 서버는 30스텝의 절대 EE 자세와 손가락 목표를 반환한다. 클라이언트는 앞의 `--horizon`개만 IK와 관절 제어로 실행한 뒤 다시 관측한다. 마지막 JSON의 `queries`는 실제 추론 횟수, `lift_m`는 캔 높이 변화다. 마지막에 캔이 오른손과 접촉하고 4.5 cm 넘게 들렸을 때 `success`가 참이다.
+
+기본 실행은 추론 응답을 기다리는 동안 물리를 정지한다. 비동기 실행 예시인 `--horizon 20 --prefetch-steps 5`는 15스텝을 실행한 뒤 추론을 요청한다. 20스텝에서 응답이 준비되면 교체하고, 늦으면 기존 30스텝 청크의 남은 명령을 계속 사용한다. 기존 청크가 소진되면 시뮬레이션은 기다린다. 새 청크에서 건너뛰는 인덱스는 관측 이후 실제 실행한 스텝 수이며, 유효한 명령이 없으면 새 관측으로 재요청한다. 결과 JSON의 `chunk_boundaries`에는 관측·교체 프레임, 건너뛴 스텝 수, 직전 명령, 실측 손목, 기존 청크의 다음 목표, 새 청크의 첫 실행 목표가 담긴다. 자세는 베이스 기준 xyz(m)와 rot6d 순서다.
+
+정책이 도달하기 어려운 자세를 내면 클라이언트는 IK 반복 중 관절 한계 안에서 잔차가 가장 작았던 해를 적용한다. 기존 수동 조작 도구의 IK는 도달 오차가 크면 오류를 반환한다.
+
+DGX Spark에서 실제 가중치로 150스텝씩 실행했다. `layout_1/right_cola`에서 horizon 10으로 15회 추론했고, horizon 30으로는 레이아웃 1~6에서 각각 5회 추론했다. 7회 모두 마지막 파지 판정은 실패했다. 같은 클라이언트에 기록된 EE·손가락 목표를 입력한 대조 실행에서는 레이아웃 1의 캔을 11.4 cm 들어 올렸다.
+
 ## 랜덤 주문 배달
 
 콜라와 고피자를 각각 0~4개에서 독립적으로 뽑고 선반 위의 좌우 슬롯을 섞는다. 물체마다 앞뒤 위치와 슬롯 안의 좌우 위치도 무작위로 정한다. 같은 시드로 수량과 배치를 함께 재현할 수 있다. 아래 명령은 기본 카페와 별도의 시뮬레이터를 연다.

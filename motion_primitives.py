@@ -90,40 +90,7 @@ class Motion:
 
     def solve_ik(self, position, rotation=None):
         """Solve a local seven-joint IK problem in scratch MuJoCo data, preserving the live state."""
-        position = np.asarray(position, dtype=float)
-        if position.shape != (3,) or not np.isfinite(position).all():
-            raise ValueError("Expected finite world-frame wrist XYZ")
-        if rotation is None:
-            rotation = self.wrist_pose()[1]
-        rotation = np.asarray(rotation, dtype=float)
-        if (rotation.shape != (3, 3) or not np.isfinite(rotation).all()
-                or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-5)
-                or not np.isclose(np.linalg.det(rotation), 1., atol=1e-5)):
-            raise ValueError("Expected an orthonormal wrist rotation matrix")
-        goal = Rotation.from_matrix(rotation)
-        model = self.model
-        data = mujoco.MjData(model)
-        data.qpos[:] = self.data.qpos
-        coords = model.jnt_qposadr[self.arm_joints]
-        dofs = model.jnt_dofadr[self.arm_joints]
-        bounds = model.jnt_range[self.arm_joints]
-        jac_p = np.empty((3, model.nv))
-        jac_r = np.empty_like(jac_p)
-        for _ in range(160):
-            mujoco.mj_kinematics(model, data)
-            mujoco.mj_comPos(model, data)
-            xyz = position - data.xpos[self.wrist_id]
-            orientation = (goal * Rotation.from_matrix(data.xmat[self.wrist_id].reshape(3, 3)).inv()).as_rotvec()
-            if np.linalg.norm(xyz) < .001 and np.linalg.norm(orientation) < .01:
-                return data.qpos[coords].copy()
-            mujoco.mj_jacBody(model, data, jac_p, jac_r, self.wrist_id)
-            jac = np.vstack((jac_p[:, dofs], .3*jac_r[:, dofs]))
-            error = np.r_[xyz, .3*orientation]
-            step = jac.T @ np.linalg.solve(jac @ jac.T + .003**2*np.eye(6), error)
-            step /= max(1., np.max(abs(step))/.12)
-            data.qpos[coords] = np.clip(data.qpos[coords]+step, bounds[:, 0], bounds[:, 1])
-        raise ValueError(f"Unreachable wrist pose, residual {np.linalg.norm(xyz):.3f} m, "
-                         f"{np.linalg.norm(orientation):.3f} rad")
+        return solve_wrist_ik(self.model, self.data, self.arm_joints, self.wrist_id, position, rotation)
 
     def move_wrist(self, position, rotation=None, seconds=1., *, check=None):
         """Move to a nearby wrist waypoint and verify the measured world-frame pose."""
@@ -137,3 +104,47 @@ class Motion:
         angle = (Rotation.from_matrix(rotation)*Rotation.from_matrix(matrix).inv()).magnitude()
         if np.linalg.norm(actual-position) > .012 or angle > .06:
             raise RuntimeError(f"Wrist tracking error: {np.linalg.norm(actual-position):.3f} m, {angle:.3f} rad")
+
+
+def solve_wrist_ik(model, live_data, arm_joints, wrist_id, position, rotation, *, closest=False):
+    position = np.asarray(position, dtype=float)
+    if position.shape != (3,) or not np.isfinite(position).all():
+        raise ValueError("Expected finite world-frame wrist XYZ")
+    if rotation is None:
+        rotation = live_data.xmat[wrist_id].reshape(3, 3)
+    rotation = np.asarray(rotation, dtype=float)
+    if (rotation.shape != (3, 3) or not np.isfinite(rotation).all()
+            or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-5)
+            or not np.isclose(np.linalg.det(rotation), 1., atol=1e-5)):
+        raise ValueError("Expected an orthonormal wrist rotation matrix")
+    goal = Rotation.from_matrix(rotation)
+    data = mujoco.MjData(model)
+    data.qpos[:] = live_data.qpos
+    coords = model.jnt_qposadr[arm_joints]
+    dofs = model.jnt_dofadr[arm_joints]
+    bounds = model.jnt_range[arm_joints]
+    jac_p = np.empty((3, model.nv))
+    jac_r = np.empty_like(jac_p)
+    best_cost = np.inf
+    for _ in range(160):
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_comPos(model, data)
+        xyz = position - data.xpos[wrist_id]
+        orientation = (goal * Rotation.from_matrix(data.xmat[wrist_id].reshape(3, 3)).inv()).as_rotvec()
+        if np.linalg.norm(xyz) < .001 and np.linalg.norm(orientation) < .01:
+            return data.qpos[coords].copy()
+        mujoco.mj_jacBody(model, data, jac_p, jac_r, wrist_id)
+        jac = np.vstack((jac_p[:, dofs], .3*jac_r[:, dofs]))
+        error = np.r_[xyz, .3*orientation]
+        if closest:
+            cost = error @ error
+            if cost < best_cost:
+                best_cost = cost
+                best_q = data.qpos[coords].copy()
+        step = jac.T @ np.linalg.solve(jac @ jac.T + .003**2*np.eye(6), error)
+        step /= max(1., np.max(abs(step))/.12)
+        data.qpos[coords] = np.clip(data.qpos[coords]+step, bounds[:, 0], bounds[:, 1])
+    if closest and np.isfinite(best_cost):
+        return best_q
+    raise ValueError(f"Unreachable wrist pose, residual {np.linalg.norm(xyz):.3f} m, "
+                     f"{np.linalg.norm(orientation):.3f} rad")

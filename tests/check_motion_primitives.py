@@ -5,7 +5,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from motion_primitives import Motion
+from motion_primitives import Motion, solve_wrist_ik
 
 
 def check():
@@ -40,6 +40,11 @@ def check():
             pass
         else:
             raise AssertionError("Invalid or unreachable pose accepted")
+    assert np.array_equal(data.qpos, before)
+
+    nearest = solve_wrist_ik(model, data, motion.arm_joints, motion.wrist_id,
+                             [3, 0, 0], rotation, closest=True)
+    assert np.all(nearest >= model.jnt_range[:, 0]) and np.all(nearest <= model.jnt_range[:, 1])
     assert np.array_equal(data.qpos, before)
 
     motion.values = before.copy()

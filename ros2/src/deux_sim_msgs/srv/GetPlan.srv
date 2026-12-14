@@ -1,0 +1,5 @@
+string episode_id
+string plan_id
+---
+bool found
+string status_json

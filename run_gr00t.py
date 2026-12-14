@@ -1,4 +1,4 @@
-"""Run the DEUX cola GR00T policy in a dedicated headless simulation."""
+"""Run the DEUX cola GR00T policy in a live or headless simulation."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import zmq
 
-from collect_episode import CAMERAS, ROOT, bbox_image, ee, hand_contacts, open_layout
+from collect_episode import CAMERAS, ROOT, bbox_image, ee, open_layout, policy_cameras
 from motion_primitives import solve_wrist_ik
 
 
@@ -32,6 +32,10 @@ def decode_array(obj):
 
 def request(socket, endpoint, **data):
     socket.send(msgpack.packb(dict(endpoint=endpoint, data=data), default=encode_array))
+    return receive(socket)
+
+
+def receive(socket):
     result = msgpack.unpackb(socket.recv(), raw=False, object_hook=decode_array)
     if isinstance(result, dict) and "error" in result:
         raise RuntimeError(result["error"])
@@ -56,7 +60,11 @@ def wrist_pose(data):
 
 
 def predict(socket, obs):
-    action, _ = request(socket, "get_action", observation=obs)
+    return action_chunk(request(socket, "get_action", observation=obs))
+
+
+def action_chunk(reply):
+    action, _ = reply
     poses, fingers = action["right_eef"], action["right_hand"]
     if (poses.shape != (1, 30, 9) or fingers.shape != (1, 30, 7)
             or not np.isfinite(poses).all() or not np.isfinite(fingers).all()):
@@ -105,7 +113,120 @@ def play_chunks(steps, horizon, prefetch, submit, measure, execute):
     return queries, events
 
 
+def policy_io(sim, coords, dofs, cameras, rigs, ids):
+    solver = sim.pipeline.solver
+    model, data = solver.mj_model, solver.mj_data
+    joints = model.actuator_trnid[:, 0]
+    wrist_id = model.body("deux_right_arm_hand").id
+    limits = model.jnt_range[joints[25:32]]
+    ctrl = sim.pipeline.control.joint_target_q
+    values = ctrl.numpy().copy()
+    values[dofs] = data.qpos[coords]
+    prompt = None
+
+    def measure():
+        mujoco.mj_kinematics(model, data)
+        return wrist_pose(data)
+
+    def observe():
+        nonlocal prompt
+        pose = measure()
+        views = {cam.name: rig.render(sim.state)[cam.name] for cam, rig in zip(cameras, rigs)}
+        rgb = {cam.name: sensor_rgb(cam, views[cam.name]["rgb"][..., :3]) for cam in cameras}
+        if prompt is None:
+            prompt, box = bbox_image(rgb[CAMERAS[0]], views[CAMERAS[0]]["seg"], ids, outline="lime")
+            if box is None:
+                raise ValueError("Target invisible at episode start")
+        rgb["zed2i_left_bbox_prompt"] = prompt
+        q = data.qpos[coords]
+        state = dict(right_arm=q[18:25], right_hand=q[25:32], right_eef=pose)
+        obs = dict(video={k: v[None, None].copy() for k, v in rgb.items()},
+                   state={k: v.astype("float32")[None, None] for k, v in state.items()},
+                   language={"annotation.human.task_description": [["Pick up the coke can."]]})
+        return obs
+
+    def execute(goal, fingers):
+        base = data.body("deux_base_link")
+        basis = base.xmat.reshape(3, 3)
+        arm = solve_wrist_ik(model, data, joints[18:25], wrist_id, base.xpos + basis @ goal[:3],
+                             basis @ rotation_matrix(goal[3:]), closest=True)
+        values[dofs[18:25]] = arm
+        values[dofs[25:32]] = np.clip(fingers, *limits.T)
+        ctrl.assign(values)
+
+    return measure, observe, execute
+
+
+def live_request(socket, stopping, endpoint, **data):
+    from handoff import ToolStopped
+
+    socket.send(msgpack.packb(dict(endpoint=endpoint, data=data), default=encode_array),
+                flags=zmq.DONTWAIT)
+    deadline = perf_counter() + 120
+    while True:
+        if stopping():
+            raise ToolStopped()
+        if socket.poll(0, zmq.POLLIN):
+            return receive(socket)
+        if perf_counter() >= deadline:
+            raise TimeoutError("GR00T policy response timed out")
+        yield
+
+
+def live_pick(live, target, steps, horizon, port, stopping):
+    """Execute the right-hand cola policy on the existing physics thread."""
+    from handoff import ToolStopped
+    from motion_primitives import Motion
+    from behavior_manager import record_duration
+
+    sim = live.sim
+    contacts = live.ns["hand_contacts"]
+    with ExitStack() as stack:
+        motion = stack.enter_context(Motion(sim, live.session, "right"))
+        if any(contacts(sim).values()):
+            raise ValueError("Release held objects before GR00T pickup")
+        model = motion.model
+        start_z = float(motion.data.body(target).xpos[2])
+        names = [model.joint(i).name.removeprefix("deux_") for i in motion.joint_ids]
+        slots = [sim.model.joint_label.index("deux/" + name) for name in names]
+        dofs = sim.model.joint_qd_start.numpy()[slots]
+        coords = model.jnt_qposadr[motion.joint_ids]
+        if (len(names) != 40 or not np.array_equal(dofs[18:25], motion.arm)
+                or not np.array_equal(dofs[25:32], motion.fingers)):
+            raise ValueError("Unexpected DEUX right-arm or finger joint order")
+        socket = zmq.Context.instance().socket(zmq.REQ)
+        stack.callback(socket.close, linger=0)
+        socket.connect(f"tcp://127.0.0.1:{port}")
+        yield from live_request(socket, stopping, "reset")
+        cameras, rigs, ids = policy_cameras(sim, target, stack)
+        _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
+        for start in range(0, steps, horizon):
+            observation = observe()
+            started = perf_counter()
+            try:
+                reply = yield from live_request(socket, stopping, "get_action", observation=observation)
+            finally:
+                record_duration(live, "policy_request", started)
+            poses, fingers = action_chunk(reply)
+            chunk_start = sim.time
+            for index in range(min(horizon, steps - start)):
+                if stopping():
+                    raise ToolStopped()
+                apply(poses[index], fingers[index])
+                until = chunk_start + (index + 1) / 30
+                yield
+                while sim.time < until - 1e-8:
+                    yield
+        lift = float(motion.data.body(target).xpos[2] - start_z)
+        if lift <= .045 or target not in contacts(sim)["right"]:
+            raise RuntimeError(f"GR00T pickup failed for {target}: lift={lift:.3f} m")
+        motion.panel.grip_request = 1.
+        return dict(target=target, lift_m=lift, target_contact=True)
+
+
 def rollout(layout, port, steps, horizon, stack, prefetch=0):
+    from scene import hand_contacts
+
     context = stack.enter_context(zmq.Context())
     worker = stack.enter_context(ThreadPoolExecutor(max_workers=1))
 
@@ -126,42 +247,13 @@ def rollout(layout, port, steps, horizon, stack, prefetch=0):
     model, data = solver.mj_model, solver.mj_data
     target = meta["target"]
     start_z = data.body(target).xpos[2]
-    joints = model.actuator_trnid[:, 0]
-    wrist_id = model.body("deux_right_arm_hand").id
-    limits = model.jnt_range[joints[25:32]]
-    ctrl = sim.pipeline.control.joint_target_q
-    values = ctrl.numpy()
-    values[dofs] = data.qpos[coords]
-    prompt = None
-    def measure():
-        mujoco.mj_kinematics(model, data)
-        return wrist_pose(data)
+    measure, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
 
     def submit():
-        nonlocal prompt
-        pose = measure()
-        views = {cam.name: rig.render(sim.state)[cam.name] for cam, rig in zip(cameras, rigs)}
-        rgb = {cam.name: sensor_rgb(cam, views[cam.name]["rgb"][..., :3]) for cam in cameras}
-        if prompt is None:
-            prompt, box = bbox_image(rgb[CAMERAS[0]], views[CAMERAS[0]]["seg"], ids, outline="lime")
-            if box is None:
-                raise ValueError("Target invisible at episode start")
-        rgb["zed2i_left_bbox_prompt"] = prompt
-        q = data.qpos[coords]
-        state = dict(right_arm=q[18:25], right_hand=q[25:32], right_eef=pose)
-        obs = dict(video={k: v[None, None].copy() for k, v in rgb.items()},
-                   state={k: v.astype("float32")[None, None] for k, v in state.items()},
-                   language={"annotation.human.task_description": [["Pick up the coke can."]]})
-        return worker.submit(predict, socket, obs)
+        return worker.submit(predict, socket, observe())
 
     def execute(goal, fingers):
-        base = data.body("deux_base_link")
-        basis = base.xmat.reshape(3, 3)
-        arm = solve_wrist_ik(model, data, joints[18:25], wrist_id, base.xpos + basis @ goal[:3],
-                             basis @ rotation_matrix(goal[3:]), closest=True)
-        values[dofs[18:25]] = arm
-        values[dofs[25:32]] = np.clip(fingers, *limits.T)
-        ctrl.assign(values)
+        apply(goal, fingers)
         sim.step_teleop()
 
     queries, boundaries = play_chunks(steps, horizon, prefetch, submit, measure, execute)

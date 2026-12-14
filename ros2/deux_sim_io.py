@@ -26,6 +26,7 @@ class Adapter:
         self.last_seen = time.monotonic()
         self.clear()
         sim.last_pre_step_hooks.append(self.drive)
+        live.clear_ros_control = self.clear
 
     def clear(self):
         self.aligned_targets = None
@@ -137,8 +138,10 @@ class Adapter:
                     v=state.joint_qd.numpy()[self.v].tolist(),ee=ee,distortion=distortion,calibration=calibration,errors=errors)
 
 adapter=None
-def exchange(live, commands, cameras, buffer):
+def exchange(live, commands, cameras, buffer, sent_at=None):
     global adapter
+    if sent_at is not None and sent_at <= getattr(live, "control_cutoff", 0):
+        commands = []
     if adapter is None or adapter.sim is not live.sim:
         if adapter is not None:
             for _,rig in adapter.rigs.values():rig.close()
@@ -149,17 +152,17 @@ def exchange(live, commands, cameras, buffer):
 def start_tool(live,name):
     if live.script: return dict(ok=False,error="Tool already running")
     if adapter is None or adapter.sim is not live.sim: return dict(ok=False,error="Simulator reconnecting")
+    from skill_runtime import bind, execute
     from tool_catalog import TOOLS
-    if TOOLS[name].action not in ("align_pick", "align_place"):
-        return dict(live.cmd_play(name), pid=os.getpid())
-    named = live._routine_named(name)
-    if isinstance(named,dict): return named
-    started = live._start_routine(*named)
-    if isinstance(started,dict): return started
-    routine,drives_page = started
-    def align():
-        yield from routine
-        # A new ROS service call can arrive many GUI ticks after alignment.
-        adapter.aligned_targets = live.sim.pipeline.control.joint_target_q.numpy().copy()
-    serial=live.start_script(align(),name=name,drives_page=drives_page)
-    return dict(ok=True,playing=name,serial=serial,pid=os.getpid())
+    routines = live.routines()
+    skill = bind(name, routines)
+
+    def run():
+        result = yield from execute(skill.run(live, routines, stopping=None))
+        if TOOLS[name].action in ("align_pick", "align_place"):
+            # A new ROS service call can arrive many GUI ticks after alignment.
+            adapter.aligned_targets = live.sim.pipeline.control.joint_target_q.numpy().copy()
+        return result
+
+    serial = live.start_script(run(), name=name, drives_page=True)
+    return dict(ok=True, playing=name, serial=serial, pid=os.getpid())

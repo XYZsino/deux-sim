@@ -88,3 +88,62 @@ list(running)
 live.script.pop()
 assert phases == [("right", "cola", True), ("left", "gopizza", True)]
 assert status(live)["previous"]["completed"] == 0
+
+# A plan owns one script across demonstrations, navigation and motion. Validate
+# every step before accepting a replacement, and preserve generator return values.
+import json
+from unittest.mock import patch
+
+import manipulation
+from plan_executor import sync_skill_list
+from behavior_manager import manager, result
+
+episode = manager(live).episode
+nav = json.dumps(dict(skill="navigate_to", x=1, y=2, yaw=0))
+grip = json.dumps(dict(skill="set_gripper", side="right", close=False))
+invalid = [
+    '{"skill":"unknown"}',
+    '{"skill":"navigate_to","x":1,"y":2,"yaw":NaN}',
+    '{"skill":"set_gripper","side":"left","close":1}',
+    '{"skill":"execute_trajectory","side":"left","trajectory":[]}',
+    '{"skill":"groot_pick","target":"cola","horizon":31}',
+]
+events = []
+
+
+def motion(host, name, args):
+    assert host is live and len(live.script) == 1
+    try:
+        events.append(name)
+        yield
+        return {"measured": [1, 2, 0]}
+    finally:
+        events.append("closed")
+
+
+def sync(revision, steps):
+    return sync_skill_list(live, episode, "deux", f"mixed-{revision}", revision,
+                           "execute_list" if steps else "clear_and_stop", steps, 60)[0]
+
+
+def stop_scripts(reason):
+    live.script.pop().close()
+
+
+live.stop_scripts = stop_scripts
+with patch.object(manipulation, "motion_routine", motion):
+    assert sync(1, [first, nav, grip])
+    for bad in invalid:
+        assert not sync(2, [nav, bad])
+    assert manager(live).revision == 1
+    list(live.script[0])
+    live.script.pop()
+    assert events == ["navigate_to", "closed", "set_gripper", "closed"]
+    saved = result(live, episode, "mixed-1")
+    assert saved["state"] == "succeeded" and saved["completed"] == 3
+    assert saved["step_results"]["1"]["measured"] == [1, 2, 0]
+    assert sync(2, [nav, grip])
+    next(live.script[0])
+    assert sync(3, [])
+    assert events[-2:] == ["navigate_to", "closed"]
+    assert result(live, episode, "mixed-2")["state"] == "interrupted"

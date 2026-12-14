@@ -1,0 +1,10 @@
+string episode_id
+string robot_id
+string plan_id
+int64 list_revision
+string mode
+string[] steps
+float64 skill_timeout_sec
+---
+bool accepted
+string message

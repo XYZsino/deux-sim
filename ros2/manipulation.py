@@ -45,7 +45,8 @@ def _arm_names(side):
 def _target(spec):
     pos = np.array([spec["position"][k] for k in "xyz"])
     quat = np.array([spec["orientation"][k] for k in "xyzw"])
-    if not np.isfinite(pos).all() or not np.isclose(np.linalg.norm(quat), 1., atol=1e-3):
+    if (pos.shape != (3,) or quat.shape != (4,) or not np.isfinite(pos).all()
+            or not np.isclose(np.linalg.norm(quat), 1., atol=1e-3)):
         raise ValueError("Expected finite base_link position and unit xyzw quaternion")
     return pos, Rotation.from_quat(quat)
 
@@ -98,10 +99,7 @@ def _check_path(live, side, positions):
             check(start + (end - start) * (i / count))
 
 
-def _trajectory(live, side, traj, target=None):
-    sim = live.sim
-    panel = live.session.arms[side]
-    ik = panel.ik
+def trajectory_points(side, traj):
     pts = traj["points"]
     header = traj.get("header", {})
     stamp = header.get("stamp", {})
@@ -113,17 +111,28 @@ def _trajectory(live, side, traj, target=None):
         raise ValueError("Expected position-only trajectory")
     q = np.array([p["positions"] for p in pts])
     durations = [p["time_from_start"] for p in pts]
-    if any(d["sec"] < 0 or d["nanosec"] >= 10**9 for d in durations):
+    if any(type(d["sec"]) is not int or type(d["nanosec"]) is not int
+           or d["sec"] < 0 or not 0 <= d["nanosec"] < 10**9 for d in durations):
         raise ValueError("Waypoint times must be normalized, nonnegative durations")
     t = np.array([d["sec"] + d["nanosec"] * 1e-9 for d in durations])
-    dofs = ik.arm_dofs
-    lo = sim.model.joint_limit_lower.numpy()[dofs]
-    hi = sim.model.joint_limit_upper.numpy()[dofs]
     if (q.shape != (len(t), 7) or not np.isfinite(q).all() or
-            np.any(q < lo - 1e-5) or np.any(q > hi + 1e-5) or
             t[0] != 0 or t[-1] > 120 or np.any(np.diff(t) <= 0) or
             np.any(abs(np.diff(q, axis=0)) > np.diff(t)[:, None] * 1.01)):
         raise ValueError("Invalid joint limits, timing or speed (maximum 1 rad/s)")
+
+    return q, t
+
+
+def _trajectory(live, side, traj, target=None):
+    sim = live.sim
+    panel = live.session.arms[side]
+    ik = panel.ik
+    q, t = trajectory_points(side, traj)
+    dofs = ik.arm_dofs
+    lo = sim.model.joint_limit_lower.numpy()[dofs]
+    hi = sim.model.joint_limit_upper.numpy()[dofs]
+    if np.any(q < lo - 1e-5) or np.any(q > hi + 1e-5):
+        raise ValueError("Invalid joint limits")
 
     def measured():
         return sim.state.joint_q.numpy()[ik.arm_coords]
@@ -243,22 +252,15 @@ def _primitive(live, action, args):
         return dict(measured=motion.measured(indices).tolist())
 
 
-def dispatch(live, action, args):
-    if action == "observe_shelf":
-        return _observe_shelf(live)
-    if action in ("navigate_to", "move_wrist", "move_joints", "set_gripper"):
-        if live.script or live.run_budget:
-            raise ValueError("Executor busy")
-        routine = _primitive(live, action, args)
-        serial = live.start_script(routine, name=action, drives_page=True)
-        return dict(pid=os.getpid(), serial=serial)
-    if action == "localize_object":
-        return _localize(live.sim, args["object"], args["camera"] or "right_wrist_rgb", live.ns["kinds"])
+PRIMITIVES = ("navigate_to", "move_wrist", "move_joints", "set_gripper")
+
+
+def motion_routine(live, action, args):
+    if action in PRIMITIVES:
+        return _primitive(live, action, args)
     side = args["side"]
     if side not in ("left", "right"):
         raise ValueError("Expected left or right")
-    if live.script:
-        raise ValueError("Executor busy")
     if action in ("solve_ik", "plan_motion", "move_to_pose"):
         from curobo_planner import plan
         pos, rot = _target(args["target"])
@@ -277,5 +279,20 @@ def dispatch(live, action, args):
         routine = _close(live, side)
     else:
         raise ValueError("Unknown tool")
-    serial = live.start_script(routine, name=f"{action}/{side}", drives_page=True)
+    return routine
+
+
+def dispatch(live, action, args):
+    from skill_runtime import execute
+    if action == "observe_shelf":
+        return _observe_shelf(live)
+    if action == "localize_object":
+        return _localize(live.sim, args["object"], args["camera"] or "right_wrist_rgb", live.ns["kinds"])
+    if live.script or (action in PRIMITIVES and live.run_budget):
+        raise ValueError("Executor busy")
+    routine = motion_routine(live, action, args)
+    if action in ("solve_ik", "plan_motion"):
+        return routine
+    name = action if action in PRIMITIVES else f"{action}/{args['side']}"
+    serial = live.start_script(execute(routine), name=name, drives_page=True)
     return dict(pid=os.getpid(), serial=serial)

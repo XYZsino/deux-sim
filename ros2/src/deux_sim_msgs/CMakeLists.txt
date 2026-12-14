@@ -9,7 +9,7 @@ rosidl_generate_interfaces(${PROJECT_NAME} "srv/SubmitPlan.srv" "srv/Grasp.srv" 
   "srv/SolveIK.srv" "srv/PlanMotion.srv" "srv/ExecuteTrajectory.srv"
   "srv/MoveToPose.srv" "srv/CloseGripper.srv" "srv/LocalizeObject.srv"
   "srv/ObserveShelf.srv" "srv/NavigateTo.srv" "srv/MoveWrist.srv" "srv/SetGripper.srv" "srv/MoveJoints.srv"
-  "srv/GetCctv.srv"
+  "srv/GetCctv.srv" "srv/SyncSkillList.srv" "srv/GetPlan.srv"
   DEPENDENCIES geometry_msgs trajectory_msgs sensor_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw
 from scipy.spatial.transform import Rotation
 
 from ros2.deux_sim_io import CAMERAS
-from scene import ROOT, hand_contacts, scene
+
+ROOT = Path(__file__).resolve().parent
 
 FPS = 30
 DATA = "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet"
@@ -31,6 +32,8 @@ def ee(data, side):
 
 
 def open_layout(folder, stack):
+    from scene import scene
+
     meta = json.loads((folder / "meta.json").read_text())
     names = meta["joint_names"]
     scene.physics = replace(scene.physics, control_hz=FPS, substeps=16)
@@ -54,7 +57,11 @@ def open_layout(folder, stack):
     mujoco.mj_forward(model, data)
     solver._update_newton_state(sim.model, sim.state, data, sim.state)
     solver.update_data_interval = 0
-    target = meta["target"]
+    cameras, rigs, ids = policy_cameras(sim, meta["target"], stack)
+    return sim, meta, actions, coords, dofs, cameras, rigs, ids
+
+
+def policy_cameras(sim, target, stack):
     cameras = [replace(sim._camera_for(name), channels=("rgb", "depth", "seg") if i == 0 else ("rgb",))
                for i, name in enumerate(CAMERAS)]
     # GL shares a near plane within a rig. Each camera needs its own CAD housing clipped.
@@ -66,7 +73,7 @@ def open_layout(folder, stack):
     ids = [i for i, name in sim.scene.handles.segmentation_names().items() if name == target]
     if not ids:
         raise ValueError(f"No segmentation label for {target}")
-    return sim, meta, actions, coords, dofs, cameras, rigs, ids
+    return cameras, rigs, ids
 
 
 def bbox_image(rgb, segmentation, ids, outline="red"):
@@ -81,6 +88,7 @@ def bbox_image(rgb, segmentation, ids, outline="red"):
 
 def collect(folder, root, stack):
     import imageio.v2 as imageio
+    from scene import hand_contacts
 
     sim, meta, actions, coords, dofs, cameras, rigs, ids = open_layout(folder, stack)
     model, data = sim.pipeline.solver.mj_model, sim.pipeline.solver.mj_data

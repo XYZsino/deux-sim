@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import time
 from tempfile import NamedTemporaryFile
+from threading import Lock
 
 import numpy as np
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.task import Future
 from rclpy.node import Node
 from builtin_interfaces.msg import Time
@@ -24,7 +26,7 @@ from deux_hand_msgs.msg import HandCtlMessage
 from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
-from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool
+from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool, SyncSkillList, GetPlan
 from deux_sim_msgs.srv import CloseGripper, ExecuteTrajectory, LocalizeObject, MoveToPose, PlanMotion, SolveIK
 from deux_sim_msgs.srv import GetCctv
 from deux_sim_msgs.srv import ObserveShelf, NavigateTo, MoveWrist, SetGripper, MoveJoints
@@ -51,19 +53,28 @@ class LiveNode(Node):
         self.previous_plan = None
         self.create_service(SubmitPlan, "/deux_sim/submit_plan", self.submit_plan)
         self.pending_tool = None
+        self.behavior_pub = self.create_publisher(String, "/deux_sim/behavior_status", durable)
+        self.last_sample = time.monotonic()
+        self.last_report = 0
+        self.create_timer(0.5, self.watchdog, callback_group=MutuallyExclusiveCallbackGroup())
+        self.create_service(SyncSkillList, "/deux_sim/sync_skill_list", self.sync_skill_list,
+                            callback_group=ReentrantCallbackGroup())
+        self.create_service(GetPlan, "/deux_sim/get_plan", self.get_plan,
+                            callback_group=MutuallyExclusiveCallbackGroup())
+        self.tool_slot = Lock()
         group = ReentrantCallbackGroup()
         self.create_service(GetCctv, "/deux_sim/get_cctv", self.get_cctv, callback_group=group)
         for action in sorted({tool.action for tool in TOOLS.values()}):
             service_type = Grasp if action == "grasp" else Tool
             self.create_service(service_type, "/deux_sim/" + action,
-                                partial(self.run_tool, action), callback_group=group)
+                                partial(self.tool_request, self.run_tool, action), callback_group=group)
         for action, service in (("solve_ik", SolveIK), ("plan_motion", PlanMotion),
                                 ("execute_trajectory", ExecuteTrajectory), ("move_to_pose", MoveToPose),
                                 ("observe_shelf", ObserveShelf), ("navigate_to", NavigateTo),
                                 ("move_wrist", MoveWrist), ("set_gripper", SetGripper), ("move_joints", MoveJoints),
                                 ("localize_object", LocalizeObject), ("close_gripper", CloseGripper)):
             self.create_service(service, "/deux_sim/" + action,
-                                partial(self.manipulation, action), callback_group=group)
+                                partial(self.tool_request, self.manipulation, action), callback_group=group)
         for path in TOOLS:
             self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(path))
         self.last_warning=0
@@ -83,14 +94,42 @@ class LiveNode(Node):
         self.create_service(Trigger,"/deux_sim/release_control",self.release)
         self.create_timer(1/30,self.tick)
 
-    def submit_plan(self, req, res):
+    def watchdog(self):
+        age = time.monotonic() - self.last_sample
+        if age > 2:
+            self.behavior_pub.publish(String(data=json.dumps(
+                dict(manager_state="unavailable", sample_age_sec=age))))
+
+    def behavior_call(self, expression, timeout=5):
         code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
-                f"import plan_executor; print(json.dumps(plan_executor.submit(live,{req.plan_id!r},{list(req.steps)!r},{req.replaces_plan_id!r})))")
+                f"import plan_executor,behavior_manager; print(json.dumps({expression}))")
+        reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code, timeout=timeout), timeout=timeout)
+        if not reply["ok"]:
+            raise RuntimeError(reply["error"])
+        return json.loads(reply["stdout"].strip().splitlines()[-1])
+
+    def sync_skill_list(self, req, res):
         try:
-            reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code), timeout=5)
-            if not reply["ok"]:
-                raise RuntimeError(reply["error"])
-            res.accepted, res.message = json.loads(reply["stdout"])
+            args = json.dumps(message_to_ordereddict(req), allow_nan=False)
+            res.accepted, res.message = self.behavior_call(
+                f"plan_executor.sync_skill_list(live,deadline={time.monotonic()+5!r},received_at={time.time()!r},**json.loads({args!r}))")
+        except Exception as exc:
+            res.message = str(exc)
+        return res
+
+    def get_plan(self, req, res):
+        try:
+            plan = self.behavior_call(f"behavior_manager.result(live,{req.episode_id!r},{req.plan_id!r})", timeout=12)
+            res.found = plan is not None
+            res.status_json = json.dumps(plan)
+        except Exception as exc:
+            res.status_json = json.dumps(dict(error=str(exc)))
+        return res
+
+    def submit_plan(self, req, res):
+        try:
+            res.accepted, res.message = self.behavior_call(
+                f"plan_executor.submit(live,{req.plan_id!r},{list(req.steps)!r},{req.replaces_plan_id!r},received_at={time.time()!r})")
         except Exception as exc:
             res.message = str(exc)
         return res
@@ -113,13 +152,21 @@ class LiveNode(Node):
         reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code), timeout=5)
         return json.loads(reply["stdout"]) if reply["ok"] else reply
 
+    async def tool_request(self, callback, action, req, res):
+        if action in ("localize_object", "observe_shelf"):
+            return await callback(action, req, res)
+        if not self.tool_slot.acquire(blocking=False):
+            res.message = "Tool already running."
+            return res
+        try:
+            return await callback(action, req, res)
+        finally:
+            self.tool_slot.release()
+
     async def run_tool(self, action, req, res):
         path = f"{action}/{req.side}/{req.object}"
         if path not in TOOLS:
             res.message = "Expected side left/right and object cola/gopizza."
-            return res
-        if self.pending_tool:
-            res.message = "Tool already running."
             return res
         try:
             started = self.start_tool(path)
@@ -165,8 +212,6 @@ class LiveNode(Node):
 
     async def manipulation(self, action, req, res):
         try:
-            if self.pending_tool and action not in ("localize_object", "observe_shelf"):
-                raise RuntimeError("Tool already running")
             args = json.dumps(message_to_ordereddict(req), allow_nan=False)
             code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
                     f"import manipulation; print(json.dumps(manipulation.dispatch(live,{action!r},json.loads({args!r}))))")
@@ -207,17 +252,19 @@ class LiveNode(Node):
     def tick(self):
         cams=[i for i in range(3) if self.rgb[i].get_subscription_count() or self.info[i].get_subscription_count()
               or (i==0 and self.depth.get_subscription_count())]
+        sent_at = time.monotonic()
         commands=list(self.pending.items())
         self.pending.clear()
-        serial = self.pending_tool[1] if self.pending_tool else None
+        pending = self.pending_tool
+        serial = pending[1] if pending else None
         code=(f'import sys,json,os; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
-              f'import deux_sim_io,plan_executor; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r}),plan=plan_executor.status(live),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
+              f'import deux_sim_io,behavior_manager; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r},{sent_at!r}),behavior=behavior_manager.heartbeat(live),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
         try:
             reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code=code),timeout=8)
             if not reply["ok"]:raise RuntimeError(reply["error"])
             s=json.loads(reply["stdout"])
-            if self.pending_tool:
-                pid, _, future = self.pending_tool
+            if pending:
+                pid, _, future = pending
                 if not future.done():
                     if s["pid"] != pid:
                         future.set_exception(RuntimeError("Simulator restarted during tool execution."))
@@ -225,13 +272,18 @@ class LiveNode(Node):
                         future.set_result(s["tool_result"])
             self.publish_sample(s,cams)
         except Exception as exc:
-            if self.pending_tool and not self.pending_tool[2].done():
-                self.pending_tool[2].set_exception(RuntimeError(f"Tool outcome unavailable: {exc}"))
+            if pending and not pending[2].done():
+                pending[2].set_exception(RuntimeError(f"Tool outcome unavailable: {exc}"))
             if time.monotonic()-self.last_warning>3:
                 self.get_logger().warning(str(exc))
                 self.last_warning=time.monotonic()
 
     def publish_sample(self,s,cams):
+        self.last_sample = time.monotonic()
+        s["plan"] = s["behavior"]["plan"]
+        if self.last_sample - self.last_report >= 0.1 or s["plan"] != self.previous_plan:
+            self.behavior_pub.publish(String(data=json.dumps(s["behavior"])))
+            self.last_report = self.last_sample
         if s["plan"] != self.previous_plan:
             self.plan_pub.publish(String(data=json.dumps(s["plan"])))
             self.previous_plan = s["plan"]
@@ -277,5 +329,10 @@ class LiveNode(Node):
 if __name__=="__main__":
     rclpy.init()
     node=LiveNode()
-    try: rclpy.spin(node)
-    finally: node.destroy_node()
+    executor = MultiThreadedExecutor(num_threads=5)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    finally:
+        executor.shutdown()
+        node.destroy_node()

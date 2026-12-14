@@ -257,6 +257,15 @@ delivery_context = dict(kinds=kinds, counts=order["counts"], origin=origin, heig
 routines["deliver_order"] = partial(deliver_order, context=delivery_context)
 
 
+def play_gui(live, name):
+    # Use the same host modules as the ROS bridge, even when it isn't running.
+    path = str(ROOT / "ros2")
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    from plan_executor import submit_gui
+    return submit_gui(live, name)
+
+
 def refresh_live_panel(session):
     """Show planner costs, the measured chassis heading and the active drive goal."""
     from PIL import Image, ImageDraw

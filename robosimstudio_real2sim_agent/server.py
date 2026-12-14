@@ -545,7 +545,7 @@ class LiveServer:
             except queue.Empty:
                 return
             if what == "play":
-                reply = self.dispatch({"cmd": "play", "name": name})  # as `./ctl play` would: refused on an empty page
+                reply = self.dispatch({"cmd": "play", "name": name, "gui": True})
                 if not reply.get("ok"):
                     self.last_error = str(reply.get("error", ""))
                     self.refresh_live(force=True)
@@ -1673,7 +1673,8 @@ class LiveServer:
             }
         return gen, wants_session
 
-    def cmd_play(self, name: str = "", record: str = "", every: int = 4, camera: str = "", also: str = "") -> dict:
+    def cmd_play(self, name: str = "", record: str = "", every: int = 4, camera: str = "", also: str = "",
+                 gui: bool = False) -> dict:
         """Play a routine the scene file binds, the way its button does."""
         if also and not record:
             return {"ok": False, "error": "--also draws a take with other renderers: give it --record TAKE"}
@@ -1681,6 +1682,8 @@ class LiveServer:
         if isinstance(named, dict):
             return named
         name, fn = named
+        if gui and "play_gui" in self.ns:
+            return self.ns["play_gui"](self, name)
         started = self._start_routine(name, fn)
         if isinstance(started, dict):
             return started

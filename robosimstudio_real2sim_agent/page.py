@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from robosimstudio.sim.draw import title_page
 from robosimstudio_studio.session import StudioConfig, StudioSession
 
 if TYPE_CHECKING:
@@ -79,6 +80,9 @@ class LiveSession(StudioSession):
             for label, image in self.host.board.items():
                 self.board[label] = gui.add_image(image, label=label)
         super().build_gui()
+        title = "DEUX_SIM"
+        gui.set_panel_label(title)
+        title_page(self.server, title)
         self.host.refresh_live(force=True)
 
     def _build_buttons(self) -> None:

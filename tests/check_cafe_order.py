@@ -51,10 +51,20 @@ assert tray_items(sim, items, [0, 0, 0], None) == {"gopizza", "gopizza_2"}
 assert tray_items(sim, items, [0, 0, 0], lambda _: {"left": ["gopizza_2"]}) == {"gopizza"}
 
 # A resumed order stops at the requested quantity even with more stock in the scene.
-from delivery import deliver_order
+from delivery import deliver_order, delivery_plan
 sim.step_count = 300
 sim.pipeline.control_hz = 5
 sim.pipeline.solver.update_data_interval = 1
 context = dict(kinds=items, counts={"gopizza": 2, "cola": 0}, tray=[0, 0, 0],
                origin=[0, 0, 0], height=1., hand_contacts=lambda _: {"left": [], "right": []})
 list(deliver_order(sim, None, context=context))
+
+# The UI plan includes only missing items and never relabels a resumed order.
+assert list(delivery_plan(sim, None, context=context)) == ["verify_order"]
+context["counts"]["cola"] = 1
+steps = delivery_plan(sim, None, context=context)
+phases = ["detect", "navigate", "align", "pick", "transport", "place", "verify"]
+assert list(steps) == [f"{phase}/left/cola/1" for phase in phases] + ["verify_order"]
+context["hand_contacts"] = lambda _: {"left": ["gopizza_2"], "right": []}
+assert list(delivery_plan(sim, None, context=context))[:7] == [
+    f"{phase}/left/gopizza/2" for phase in phases]

@@ -101,29 +101,34 @@ def _lift_arm(motion, check):
           f"peak wrist-joint change {np.rad2deg(excursion):.2f} deg", flush=True)
 
 
-def pickup(sim, session, side, target, context, *, kind, position):
+def pickup_actions(sim, session, side, target, context, *, kind, position):
     """Pick from an estimated world-frame XYZ at the item’s shelf-contact reference."""
     calibration = CALIBRATION[side, kind]
     contacts = context["hand_contacts"]
     other = "left" if side == "right" else "right"
-    with Motion(sim, session, side) as motion:
-        if any(contacts(sim).values()):
-            raise RuntimeError("Pickup requires clear hands")
-        position = np.asarray(position, dtype=float)
-        if position.shape != (3,) or not np.isfinite(position).all():
-            raise ValueError("Expected a finite world-frame pickup position")
-        shelf_x, shelf_y, shelf_z = position - context["origin"]
-        if not (.44 < shelf_x < .81 and abs(shelf_y) < 1 and abs(shelf_z - context["height"]) < .02):
-            raise RuntimeError(f"{target} is outside the pickup shelf")
-        dx, dy, yaw, lift = calibration["dock"]
-        dock = np.r_[position[:2] + [dx, dy], yaw]
+    if any(contacts(sim).values()):
+        raise RuntimeError("Pickup requires clear hands")
+    position = np.asarray(position, dtype=float)
+    if position.shape != (3,) or not np.isfinite(position).all():
+        raise ValueError("Expected a finite world-frame pickup position")
+    shelf_x, shelf_y, shelf_z = position - context["origin"]
+    if not (.44 < shelf_x < .81 and abs(shelf_y) < 1 and abs(shelf_z - context["height"]) < .02):
+        raise RuntimeError(f"{target} is outside the pickup shelf")
+    dx, dy, yaw, lift = calibration["dock"]
+    dock = np.r_[position[:2] + [dx, dy], yaw]
 
-        def check_contact():
-            touching = contacts(sim)
-            items = touching[side]
-            if touching[other] or len(items) > 1 or any(context["kinds"].get(n) != kind for n in items):
-                raise RuntimeError(f"Unintended hand contact during pickup of {target}: {touching}")
+    def check_contact():
+        touching = contacts(sim)
+        items = touching[side]
+        if touching[other] or len(items) > 1 or any(context["kinds"].get(n) != kind for n in items):
+            raise RuntimeError(f"Unintended hand contact during pickup of {target}: {touching}")
 
+    def wrist_goal(stage):
+        pos = position + calibration[stage + "_xyz"]
+        rot = Rotation.from_quat(calibration[stage + "_quat"])
+        return pos, rot.as_matrix()
+
+    def navigate(motion):
         axes = motion.axes
         # Clear the delivered cargo vertically before folding both arms for travel.
         clearance = max(motion.values[axes[3]], lift + .10)
@@ -135,17 +140,17 @@ def pickup(sim, session, side, target, context, *, kind, position):
         yield from motion.move(np.r_[left, right, motion.fingers], np.r_[ready, -ready, fingers], 2.,
                                check=check_contact)
         yield from drive_to(motion, context["origin"], context["costmap"], dock, check=check_contact)
+
+    def align(motion):
+        axes = motion.axes
         yield from motion.move(axes[3:4], [lift], 1., check=check_contact)
         yield from motion.move(np.r_[motion.arm, motion.fingers],
                                np.r_[calibration["preshape_arm"], calibration["open_fingers"]], 1., check=check_contact)
 
-        def wrist_goal(stage):
-            pos = position + calibration[stage + "_xyz"]
-            rot = Rotation.from_quat(calibration[stage + "_quat"])
-            return pos, rot.as_matrix()
-
         touch, touch_rotation = wrist_goal("touch")
         yield from motion.move_wrist(touch, touch_rotation, 1.25, check=check_contact)
+
+    def pick(motion):
         pinch, pinch_rotation = wrist_goal("pinch")
         arm = motion.solve_ik(pinch, pinch_rotation)
         yield from motion.move(np.r_[motion.arm, motion.fingers],
@@ -170,3 +175,13 @@ def pickup(sim, session, side, target, context, *, kind, position):
         panel.grip_request = 1.
         print(f"Primitive pickup {target}: {held_name} held by {side}, lift {body.xpos[2]-initial_height:.3f} m", flush=True)
         return held_name
+
+    return navigate, align, pick
+
+
+def pickup(sim, session, side, target, context, *, kind, position):
+    actions = pickup_actions(sim, session, side, target, context, kind=kind, position=position)
+    with Motion(sim, session, side) as motion:
+        for action in actions:
+            result = yield from action(motion)
+    return result

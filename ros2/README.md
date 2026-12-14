@@ -163,7 +163,91 @@ ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
 
 서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 running, preempting, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
 
-실행 중 일반 제출은 busy로 거절된다. 같은 `plan_id`, 같은 순서의 `steps`, 같은 `replaces_plan_id`로 재전송하면 중복 실행하지 않는다. ID 기록은 현재 시뮬레이터 프로세스 수명 동안 유지된다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+GUI의 **Run** 버튼은 루틴을 계획(`gui-…`)으로 제출한다. **Run deliver_order**는 트레이에 부족한 품목마다 `detect → navigate → align → pick → transport → place → verify`를 실행하고 마지막에 `verify_order`로 수량과 안정성을 확인한다. 예를 들어 `pick/left/gopizza/2`는 두 번째 피자를 왼손으로 집는 단계다. 각 단계는 해당 계획 안에서만 유효하며 ROS 개별 명령으로 노출되지 않는다. 다른 Run 루틴은 단일 단계다.
+
+실행 중 추가 클릭은 거절되며 GUI는 ROS revision을 올리지 않는다. 새 ROS revision은 GUI 계획을 교체할 수 있다. `./ctl play`는 기존 직접 재생 경로를 사용한다.
+
+실행 중 일반 제출은 busy로 거절된다. 같은 `plan_id`, 같은 순서의 `steps`, 같은 `replaces_plan_id`로 재전송하면 중복 실행하지 않는다. ID 중복 검사는 현재 에피소드 안에서 적용된다. 이전 에피소드의 기록은 SQLite에서 조회할 수 있다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+
+### Behavior Manager와 목록 동기화
+
+브리지를 다시 빌드한 뒤 `/deux_sim/behavior_status`의 JSON에서 현재 `episode_id`와
+`list_revision`을 읽는다. 단일 로봇 ID는 `deux`다. 초기 revision은 -1이며
+에피소드마다 0 이상의 정수를 증가시킨다. 리셋, 장면 교체, 호스트 재시작 시 새 에피소드가 발급된다.
+
+```bash
+ros2 topic echo /deux_sim/behavior_status --once --qos-durability transient_local
+# 위 출력의 episode_id로 교체한다.
+episode=EPISODE_ID
+ros2 service call /deux_sim/sync_skill_list deux_sim_msgs/srv/SyncSkillList \
+  "{episode_id: '$episode', robot_id: deux, plan_id: pickup, list_revision: 1, mode: execute_list, steps: [align_pick/right/cola], skill_timeout_sec: 60.0}"
+ros2 service call /deux_sim/sync_skill_list deux_sim_msgs/srv/SyncSkillList \
+  "{episode_id: '$episode', robot_id: deux, plan_id: stop-2, list_revision: 2, mode: clear_and_stop, steps: []}"
+ros2 service call /deux_sim/get_plan deux_sim_msgs/srv/GetPlan \
+  "{episode_id: '$episode', plan_id: pickup}"
+```
+
+- 각 명령은 고유한 plan_id를 사용한다. 최신 명령의 동일한 재전송은 저장된 상태를 반환한다.
+  과거 revision, 동일 revision의 다른 요청, 잘못된 에피소드는 거부한다.
+- `execute_list`는 기존 계획의 제너레이터를 닫고 새 계획을 등록한다. 첫 실행 전에는
+  `pending`이고 이때 교체되면 `superseded`로 끝난다. 실행 중 교체되면 `preempted`가 된다.
+  `submit_plan`의 체크포인트 인계는 기존 방식으로 제출한 계획끼리 사용한다.
+- `clear_and_stop`은 GUI를 포함한 호스트 스크립트 큐 전체와 ROS 어댑터의 보류 명령을 정리한다.
+  응답은 소프트웨어 정리 결과다. 물리 속도가 0인지 별도로 관측해야 한다.
+- `skill_timeout_sec`는 단계별 실제 경과 시간으로 0이면 비활성화된다. 제너레이터가
+  제어권을 반환할 때 검사한다. 긴 동기 연산 중에는 정지와 시간 초과 처리가 지연될 수 있다.
+- 정상 샘플은 약 10 Hz와 계획 상태 변경 시 발행된다. 2초 동안 샘플이 없으면 브리지가
+  `unavailable`을 보고한다. 브리지 자체의 단절은 구독자가 마지막 수신 시각으로 감시한다.
+- 실행 실패 후 `recovering`에서는 새 revision으로 재계획해야 한다. 새 동작 전에 유한한 물리 상태를
+  검사하고 손 접촉 정보를 기록한다. 호스트 재시작 시 미완료 계획은 `interrupted`로 기록하고
+  `faulted`로 차단한다. 장면을 확인하고 리셋한 다음 새 에피소드로 제출한다.
+- 실행 기록은 호스트 실행 디렉터리의 `plans.sqlite3`에 보존된다. 실행 디렉터리는 호스트마다
+  분리한다. 이력 자동 삭제는 없으므로 장기 운영 시 디스크 사용량을 확인한다.
+
+단위 검증은 `PYTHONPATH=.:ros2 .venv/bin/python tests/check_behavior_manager.py`로 실행한다.
+`tests/check_behavior_ros.py`는 전용 시뮬레이터의 새 에피소드와 ROS 브리지에서 실행한다.
+오른팔 정렬을 시작하고 교체한 뒤 정지하므로 다른 작업이 없는 환경에서 사용한다.
+
+### 공통 스킬 실행 인터페이스
+
+두 계획 서비스의 `steps`는 문자열 배열이다. 기존 도구 ID와 인자가 포함된 JSON 문자열을
+한 배열에 섞을 수 있다. Python 클라이언트에서 다음처럼 만든다.
+
+```python
+import json
+
+steps = [
+    json.dumps(dict(skill="navigate_to", x=4.91, y=-10.055, yaw=0.015)),
+    json.dumps(dict(skill="navigate_to", x=4.94, y=-10.055, yaw=0.0)),
+    json.dumps(dict(skill="set_gripper", side="right", close=False)),
+    "align_pick/right/cola",
+]
+```
+
+예제는 기본 카페 장면의 시작 위치로 돌아온 후 콜라를 정렬한다. 다른 장면에서는 도킹
+위치와 물체 위치를 확인한다. `skill` 외의 필드는 해당 ROS 서비스 요청과 같은 단위와 구조를 쓴다.
+
+| skill | 인자 |
+|---|---|
+| navigate_to | x, y, yaw (월드 좌표, m와 rad) |
+| move_joints | side, joint_names, positions, seconds |
+| move_wrist | side, target (base_link 기준 Pose), seconds |
+| move_to_pose | side, target (cuRobo 계획 후 실행) |
+| execute_trajectory | side, trajectory (JointTrajectory) |
+| set_gripper | side, close (boolean) |
+| close_gripper | side |
+| groot_pick | target (콜라 인스턴스), steps (기본 150), horizon (1~30, 기본 10), port (기본 5555) |
+
+GR00T는 호스트에 `requirements-policy.txt`를 설치하고 로컬 `gr00t_policy/server`를 실행한 뒤
+`json.dumps(dict(skill="groot_pick", target="cola"))`로 요청한다. 현재 장면의 우측 팔과 손을
+사용하므로 정면 카메라에 해당 캔이 보이고 양손이 비어 있어야 한다. 추론 대기 중에도 시뮬레이션이
+진행된다. 마지막에 오른손 접촉과 4.5 cm 초과 상승을 함께 확인한다.
+
+실행기는 전체 목록의 도구 ID와 인자 구조를 수락 전에 검사한다. 현재 위치, 경로 충돌, 접촉 등
+장면 의존 조건은 실행 시점에 검사한다. 한 스크립트가 순차 실행하며 측정값을 반환한 단계는
+`get_plan`의 `step_results`에서 0부터 시작하는 문자열 인덱스로 조회한다. 예를 들어
+`step_results["1"]["measured"]`는 두 번째 이동의 최종 위치다. 실패한 단계 이후의 동작은 실행하지 않는다.
+`plan_motion`과 `solve_ik`는 계산 결과만 반환하는 개별 ROS 서비스로 호출한다.
 
 ### 실행 중 계획 교체
 
@@ -224,3 +308,33 @@ GUI의 **Cameras → cctv → Look through**에서 선반·로봇·트레이를 
 `sensor_msgs/Image`를 반환한다. 응답의 `success`를 확인한 뒤 `image`를 읽는다.
 영상은 922×960 RGB8이며 헤더에는 시뮬레이션 시각과 `cctv_optical` 프레임 ID가 들어 있다.
 시뮬레이터의 eval에서도 `get_cctv()`로 같은 고정 카메라의 RGB 배열을 읽을 수 있다.
+
+### Behavior Manager 대시보드
+
+시뮬레이터와 ROS 브리지가 실행 중인 PC에서 저장소 루트 기준으로 실행한다.
+
+```bash
+.venv/bin/python ros2/dashboard.py
+```
+
+브라우저에서 http://127.0.0.1:8930/ 을 연다. 별도 인스턴스에서는
+`--run-dir`, `--container`, `--port`를 지정한다. 기본 실행 디렉터리와 컨테이너 이름은
+`ros2/start`의 `DEUX_RUN_DIR`, `DEUX_ROS_CONTAINER`와 같다. 대시보드는 해당 컨테이너에서
+ROS 구독자를 실행하고, 호스트에서 SQLite를 읽는다. localhost에서만 접속할 수 있다.
+
+- 실시간 화면은 `/deux_sim/behavior_status`와 DB 이벤트를 약 0.5초마다 확인한다.
+  구조도에서 모듈을 선택하거나 상태 전이 화면에서 출발 상태를 바꿀 수 있다.
+- 과거 에피소드를 선택한 후 계획 실행 내역에서 스킬 이름을 누르면 시작 시점으로, 이벤트를 누르면 해당 이벤트 시점으로 이동한다. 품목별로 단계를 접거나 펼칠 수 있다.
+  재생은 기록된 이벤트 시각을 따른다. 로봇 제어 요청은 보내지 않는다. JSON 내보내기는
+  선택한 에피소드의 계획, 이벤트와 관측된 수신 공백을 저장한다.
+- `plans.sqlite3`의 `execution_events`는 계획 상태와 같은 트랜잭션으로 기록한다.
+  도입 전 에피소드는 기존 최종 상태만 제공한다. 별도의 `dashboard.sqlite3`에는
+  대시보드가 관측한 같은 에피소드의 2초 초과 ROS 정상 샘플 수신 공백을 저장한다.
+  화면의 개별 수신 표시는 최근 정상 샘플 600개까지다.
+- SQL 실행 시간은 계획 행의 INSERT/UPDATE 시간이며 커밋은 제외한다. VLA 시간은
+  모델 요청부터 응답까지의 대기 시간이고 모션 계획 시간은 경로 검증을 포함한다.
+  선점 지연은 ROS 수신에서 이전 계획 종료 기록까지의 시간이다. 물리 정지는 별도 측정한다.
+- `docs/behavior-dashboard.html`을 직접 열면 예시 시나리오 7개를 오프라인에서 볼 수 있다.
+  실행 로그와 수신 공백은 자동 삭제하지 않는다.
+
+검증 명령은 `PYTHONPATH=.:ros2 .venv/bin/python tests/check_behavior_dashboard.py`다.

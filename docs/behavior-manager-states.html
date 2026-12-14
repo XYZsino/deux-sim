@@ -1,0 +1,215 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DEUX Behavior Manager · 구조와 상태 전이</title>
+<style>*{box-sizing:border-box}body{margin:auto;padding:24px;max-width:1400px;font:16px/1.6 system-ui;color:#182b39;background:#f4f7f7}h1,h2{line-height:1.25}nav a{margin-right:20px}iframe{width:100%;height:72vh;border:1px solid #76888d;border-radius:10px}table{border-collapse:collapse;width:100%;background:white}th,td{padding:10px;text-align:left;border-bottom:1px solid #cbd5d6}th{background:#dceae8}code{color:#12575d}section{margin:36px 0}a{color:#075761}</style>
+<style>
+body{max-width:1190px;background:#f5f7fa;color:#16293e;word-break:keep-all;overflow-wrap:anywhere}
+h1{font-size:clamp(26px,4vw,42px);letter-spacing:-.04em;margin:18px 0}
+nav{display:flex;flex-wrap:wrap;gap:10px 20px;padding:12px 0;border-block:1px solid #d0dbe4}
+nav a{margin:0;font-weight:600;text-decoration:none}
+nav a:hover{text-decoration:underline}
+#review,#proposal,#tests{margin:28px 0}
+.panel{background:white;border:1px solid #d8e1e9;border-radius:16px;padding:clamp(14px,3vw,30px);margin:18px 0}
+.panel h2{margin:6px 0 12px;letter-spacing:-.03em}
+small{font-weight:700;color:#146762}
+button,select{font:inherit;border:1px solid #b8c7d4;background:white;padding:7px 13px;border-radius:8px;cursor:pointer;color:inherit;max-width:100%}
+button:disabled{opacity:.42;cursor:default}
+button[aria-current=true],#next{background:#095d58;color:white;border-color:#095d58}
+.controls,.rail{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.rail{margin:20px 0}
+.rail button{flex:1;min-width:100px;font-size:15px}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.compare article{border-radius:10px;padding:16px;background:#fff2eb;color:#7a3617}
+.compare article+article{background:#e6f5f1;color:#13564f}
+article p{margin:5px 0}
+#steps{margin-left:auto;font-variant-numeric:tabular-nums}
+summary{cursor:pointer;font-weight:700;padding:12px 0}
+th,td{font-size:15px;vertical-align:top}
+th{background:#e0e9f1}
+@media(max-width:650px){body{padding:13px}.compare{grid-template-columns:1fr}th,td{padding:7px;font-size:14px}h2{font-size:21px}}
+</style>
+<h1>DEUX Behavior Manager</h1>
+<style>
+#arch{margin:18px 0}#arch iframe{height:clamp(365px,46vw,600px);background:white;border-color:#d8e1e9}
+#arch p{margin:12px 0}#fsm .rail button{flex:0 1 160px}
+#fsm td:first-child{color:#075761;font-weight:600}
+#fsm td:last-child{width:52%}
+#history{margin-top:40px;border-top:1px solid #b8c7d4}
+@media(max-width:650px){#fsm td:last-child{width:42%}#arch iframe{height:320px}}
+</style>
+<nav><a href="#arch">실행 구조</a><a href="#rev">명령 처리</a><a href="#fsm">계획 FSM</a><a href="#manager">상태 보고와 복구</a><a href="#checks">검증 결과</a></nav>
+<section id="arch">
+<p>ROS 2 브리지는 여러 요청을 동시에 받습니다. 호스트는 <code>ctl.sock</code>으로 전달된 요청과 스킬 실행을 시뮬레이션 메인 스레드에서 순서대로 처리합니다. 한 번에 한 계획이 로봇을 제어합니다.</p>
+<iframe title="DEUX Behavior Manager 구현 구조도" src="behavior-manager.html?embed=1"></iframe>
+<a href="behavior-manager.html" target="_blank" rel="noopener">구조도 크게 보기 ↗</a>
+</section>
+<section id="rev"><h2>명령이 도착하면</h2>
+<table><tr><th>ROS 2 서비스</th><th>호스트가 처리하는 순서</th></tr>
+<tr><td>sync_skill_list<br><code>execute_list</code></td><td>에피소드, 로봇 ID, revision, 도구를 검사합니다. 새 계획을 SQLite에 기록하고 기존 제너레이터를 닫은 뒤 새 계획을 등록합니다. 첫 실행 전까지 상태는 pending입니다.</td></tr>
+<tr><td>sync_skill_list<br><code>clear_and_stop</code></td><td>GUI를 포함한 스크립트 큐를 비우고 ROS의 보류 제어 명령을 해제합니다. 정지 명령 자체의 성공 기록과 중단된 계획의 종료 기록은 각각 조회할 수 있습니다.</td></tr>
+<tr><td>submit_plan<br><code>replaces_plan_id</code></td><td>기존 방식으로 제출한 A가 preempting으로 바뀌고 B는 pending으로 기다립니다. 체크포인트나 단계 경계에서 같은 제너레이터가 B로 넘어갑니다. 인계 전 A가 실패하면 B는 interrupted로 기록됩니다.</td></tr>
+<tr><td>get_plan</td><td>episode_id와 plan_id로 호스트 실행 디렉터리의 plans.sqlite3에서 해당 계획의 마지막 상태와 종료 사유를 읽습니다.</td></tr></table>
+<p>현재 에피소드의 로봇 ID는 <code>deux</code>입니다. 최신 명령을 그대로 다시 보내면 이전 결과를 반환합니다. 낮은 revision, 같은 revision의 다른 요청, 이전 에피소드의 실행 요청은 거부합니다.</p></section>
+<section class="panel" id="fsm"><small>plan_executor.py · TRANSITIONS</small><h2>계획 한 건의 상태 전이</h2>
+<p>출발 상태를 선택하면 허용된 전이와 발생 조건이 표시됩니다.</p>
+<div id="sources" class="rail"></div>
+<table><thead><tr><th>출발</th><th>도착</th><th>이벤트</th></tr></thead><tbody id="transitions" aria-live="polite"></tbody></table>
+<p>중간 스킬이 끝나면 running을 유지하며 단계 번호를 갱신합니다. succeeded, failed, interrupted, preempted, superseded는 해당 계획의 종료 상태입니다.</p></section>
+<script>
+const routes = {
+ pending: {
+  running:'실행기가 계획을 시작하거나 기존 방식의 인계를 완료함',
+  superseded:'첫 실행 전에 높은 revision이 계획을 교체함',
+  interrupted:'시작 전 정지, 스크립트 소실 또는 인계 실패',
+  failed:'계획 등록 또는 이전 실행 정리 중 오류',
+  succeeded:'정지 명령 자체의 정리 작업이 완료됨'
+ },
+ running: {
+  preempting:'submit_plan이 기존 계획에 대한 교체 요청을 수락함',
+  preempted:'높은 revision이 실행 중인 계획을 교체함',
+  succeeded:'마지막 스킬 루틴이 정상 종료됨',
+  failed:'루틴 예외 또는 단계별 제한시간 초과',
+  interrupted:'정지, 리셋 또는 실행 스크립트 소실'
+ },
+ preempting: {
+  preempted:'체크포인트에서 인계하거나 높은 revision으로 교체함',
+  failed:'인계를 기다리는 중 실행 오류가 발생함',
+  interrupted:'인계 전 정지, 리셋 또는 실행 스크립트 소실'
+ }
+}
+function drawTransitions(source){
+ const body=document.getElementById('transitions')
+ body.replaceChildren()
+ for(const button of document.querySelectorAll('#sources button')){
+  button.setAttribute('aria-current',button.textContent===source)
+ }
+ for(const [to,reason] of Object.entries(routes[source])){
+  const row=body.insertRow()
+  for(const text of [source,to,reason]) row.insertCell().textContent=text
+ }
+}
+for(const source of Object.keys(routes)){
+ const item=document.createElement('button')
+ item.textContent=source
+ item.onclick=()=>drawTransitions(source)
+ document.getElementById('sources').append(item)
+}
+drawTransitions('running')
+</script>
+<section id="manager"><h2>관리자 상태는 어떻게 결정되나</h2>
+<p><code>behavior_manager.heartbeat()</code>가 계획 상태와 장애 기록을 조합합니다. 브리지는 <code>/deux_sim/behavior_status</code>에 정상 샘플을 약 10Hz로 보내고 계획 내용이 바뀔 때도 발행합니다.</p>
+<table><tr><th>manager_state</th><th>판정 기준과 다음 동작</th></tr>
+<tr><td>faulted</td><td>저장 오류 등이 있거나 재시작 시 미완료 계획을 발견했습니다. 미완료 기록은 interrupted로 바뀝니다. 원인과 장면을 확인한 후 리셋해 새 에피소드를 시작합니다.</td></tr>
+<tr><td>recovering</td><td>revision이 있는 계획이 실패했습니다. 새 revision으로 재계획하면 물리 상태가 유한한지 확인하고 손 접촉을 기록한 뒤 실행합니다.</td></tr>
+<tr><td>pending · running · preempting</td><td>현재 계획의 상태를 그대로 보고합니다. 기존 방식에서 인계 대기 중인 B의 상태는 get_plan으로 조회합니다.</td></tr>
+<tr><td>idle</td><td>활성 계획이 없거나 위 조건에 해당하지 않는 종료 상태입니다. 직전 계획의 성공 여부는 plan.state로 확인합니다.</td></tr>
+<tr><td>unavailable</td><td>브리지가 2초 넘게 호스트 샘플을 받지 못하면 별도 타이머가 발행합니다. 브리지 자체의 단절은 구독자가 감지해야 합니다.</td></tr></table></section>
+<section id="checks"><h2>구현 당시 검증 결과</h2>
+<p>모의 실행에서 무작위 이벤트 10만 건, 순차 계획 1만 건, 작업 프로세스 종료 후 복구 100회가 통과했습니다. DEUX 시뮬레이터와 ROS 2 Jazzy에서는 오른손 콜라 정렬 중 계획 교체와 정지, 결과 조회를 확인했습니다.</p>
+<p>정지 서비스 왕복 시간은 4회 측정에서 28.0~43.0ms였습니다. 물리 정지까지의 시간과 장시간 운전 안정성은 미검증입니다. 동기 연산이 길어지면 제너레이터가 제어권을 반환할 때까지 정지 처리가 늦어질 수 있습니다.</p></section>
+<details id="history"><summary>구현 전 평가와 초기 제안 보기 · 이전 버전</summary><section id="review">
+<div class="panel">
+<small>모의 실행에서 재현 · deux-sim 1ce79bb</small>
+<h2>교체 요청을 수락한 뒤, 인계 전에 오류가 나면?</h2>
+<p>A가 실패하면 대기 중인 B도 사라집니다. B를 다시 보내면 실행 슬롯이 비어 있어도 <code>Already accepted.</code>가 반환됩니다. 수락한 계획마다 실행 여부와 종료 사유를 기록하는 것이 첫 개선 과제입니다.</p>
+<div class="controls"><label for="scenario">상황 선택</label><select id="scenario"><option>인계 직전 실패</option><option>연속 교체</option><option>정지 후 지연 명령</option><option>집기 중 호스트 재시작</option></select><span id="steps"></span></div>
+<div class="rail" id="rail"></div>
+<div class="compare" aria-live="polite"><article><b id="before">변경 전 실행기</b><p id="current"></p></article><article><b>제안한 동작</b><p id="target"></p></article></div>
+<div class="controls" style="margin-top:16px"><button id="prev">← 이전</button><button id="next">다음 →</button><button id="reset">처음부터</button></div>
+</div>
+<p>변경 전 실행기는 같은 제너레이터에서 계획을 순차 실행하고 체크포인트에서 인계합니다. 기존 <code>check_plan_executor.py</code>는 통과했습니다. 아래 시나리오 중 인계 직전 실패만 추가로 모의 재현했고, 나머지는 코드와 제안 규칙을 바탕으로 작성했습니다.</p>
+</section>
+<section id="proposal"><h2>개선안 · 수신, 실행, 복구</h2>
+<table><tr><th>우선순위</th><th>현재 제약</th><th>변경할 동작</th></tr>
+<tr><td>1 · 결과 추적</td><td>수락 이력만 남고 대기 계획의 결과가 사라질 수 있음</td><td>활성 계획과 최신 목표를 분리합니다. 대기 계획도 PENDING부터 최종 결과까지 ID로 조회할 수 있게 합니다.</td></tr>
+<tr><td>2 · 명령 순서</td><td>계획 ID만으로 중복을 판단</td><td>에피소드와 로봇별 revision을 비교합니다. 늦게 도착한 계산 결과는 execution_id로 걸러냅니다.</td></tr>
+<tr><td>3 · 선점</td><td>긴 동기 호출로 수신과 상태 보고가 지연될 수 있음</td><td>ROS 수신과 감시를 실행 루프에서 분리합니다. 물리 명령은 시뮬레이션 스레드 한 곳에서만 적용합니다. 루프 정지에 대비해 하위 제어 명령의 만료도 검증합니다.</td></tr>
+<tr><td>4 · 복구</td><td>호스트 종료 시 메모리 이력 소실</td><td>SQLite에 수락과 revision을 함께 기록한 뒤 응답합니다. 재시작 시 미완료 계획과 실제 파지 상태를 대조하고 상위에 재계획을 요청합니다. 저장 장애 중에도 정지 경로를 유지합니다.</td></tr>
+</table>
+<div class="panel"><h2>제안 FSM · 상태별 허용 이벤트</h2>
+<div class="controls"><select aria-label="상태 머신" id="machine"><option>Behavior Manager</option><option>개별 계획</option></select><select aria-label="출발 상태" id="state"></select></div>
+<p id="meaning"></p><table><thead><tr><th>현재 상태</th><th>이벤트</th><th>다음 상태</th></tr></thead><tbody id="edges"></tbody></table>
+<p>다음 상태를 누르면 그 상태에서 가능한 전이를 볼 수 있습니다. 명령 검증에서 거부된 요청은 상태를 바꾸지 않습니다.</p></div>
+</section>
+<section id="tests"><h2>검증 계획</h2><p>아래 수치들은 초기 시험 목표입니다. 장시간 운영과 물리 정지 지연은 실측 전입니다.</p>
+<table><tr><th>시험</th><th>입력과 부하</th><th>통과 조건</th></tr>
+<tr><td>FSM 전이</td><td>허용 전이, 금지 전이, 마지막 스텝 완료와 교체의 도착 순서를 모두 검사</td><td>기대 상태와 일치하고 종료 상태가 다시 바뀌지 않음</td></tr>
+<tr><td>속성 기반</td><td>고정 seed로 제출·중복·역순·리셋·지연 완료 10만 이벤트 생성</td><td>동시 제어자 최대 1개, revision 역행과 중복 실행 0건</td></tr>
+<tr><td>장애 주입</td><td>인계 직전 예외, 응답 유실, 저장 실패, 브리지와 호스트 재시작 100회</td><td>수락 후 결과 조회 불가 0건, 미확인 물리 동작 재실행 0건</td></tr>
+<tr><td>물리 시뮬레이션</td><td>이동·정렬·파지·들기·놓기 도중 교체와 정지 각 1천 회</td><td>선점 적용 후 이전 실행의 제어 출력 0건. 낙하·충돌과 실제 정지 시간을 별도 기록</td></tr>
+<tr><td>장시간 운전</td><td>계획 1만 회, 24시간 통과 후 72시간으로 확대</td><td>교착 및 실행 누락 0건. 메모리, 저장량, heartbeat 간격 추세 확인</td></tr></table>
+<p>명령 발행 → 수신 → 이전 실행 무효화 → 최종 제어 출력 → 물리 정지까지 구간별 지연의 p95, p99, 최대값을 기록합니다. 일시정지 중에도 통신 장애를 판별할 수 있도록 실제 경과 시간과 시뮬레이션 시간을 분리합니다.</p></section>
+<script>
+const get = id => document.getElementById(id)
+const start = ['A 실행','A가 running 상태로 스킬을 실행합니다.','실행 슬롯의 소유자는 A입니다.']
+const replace = ['B 수락','A는 preempting, B는 pending_plan에 대기합니다.','A는 PREEMPTING, B는 PENDING으로 기록합니다.']
+const cases = [
+ [start,replace,['A 오류','A가 failed로 끝나고 B는 대기 목록에서 삭제됩니다.','A는 FAILED, B는 INTERRUPTED로 기록합니다. 인계 실패 사유를 남기고 복구에 들어갑니다.'],['B 재전송','Already accepted. 응답을 받지만 실행 중인 스크립트는 0개입니다.','B가 시작되지 않은 이유를 반환합니다. 복구 후 새 revision으로 재계획합니다.']],
+ [start,replace,['C 도착','A가 이미 preempting이므로 A를 교체하는 C는 거부됩니다.','더 높은 revision의 C를 수락하고 B를 SUPERSEDED로 종료합니다.'],['인계 완료','B가 실행됩니다.','A를 PREEMPTED로 종료하고 최신 목표 C만 실행합니다.']],
+ [start,['정지 요청','release_control은 실행 중인 스크립트를 중단하지 않습니다.','정지 revision을 유지하고 실행과 대기 목록을 정리합니다.'],['과거 명령 도착','과거 revision을 식별할 필드가 없습니다.','이전 revision을 무시하고 정지 상태를 유지합니다.']],
+ [start,['호스트 종료','메모리에 있던 수락 이력과 진행 정보가 사라집니다.','저장된 미완료 실행을 찾아 RECOVERING으로 진입합니다.'],['재연결','새 호스트는 이전 실행 결과를 조회할 수 없습니다.','장면과 물체 상태를 확인한 뒤 재계획을 요청합니다. 확인 불가 시 FAULTED로 전환합니다.']]
+]
+function button(label, action) {
+ const b=document.createElement('button')
+ b.textContent=label
+ b.onclick=action
+ return b
+}
+let index=3
+function show(i) {
+ index=i
+ const scenario=get('scenario').selectedIndex
+ const rows=cases[scenario]
+ get('steps').textContent=(i+1)+' / '+rows.length
+ get('rail').replaceChildren(...rows.map(([name],j)=>{
+   const b=button(name,()=>show(j))
+   b.setAttribute('aria-current',j===i)
+   return b
+ }))
+ get('current').textContent=rows[i][1]
+ get('target').textContent=rows[i][2]
+ get('before').textContent=scenario?'변경 전 코드 기준':'변경 전 실행기 · 모의 재현'
+ get('prev').disabled=i===0
+ get('next').disabled=i===rows.length-1
+}
+get('prev').onclick=()=>show(index-1)
+get('next').onclick=()=>show(index+1)
+get('reset').onclick=()=>show(0)
+get('scenario').onchange=()=>show(0)
+show(index)
+const machines=[
+ {
+ INITIALIZING:{'초기 확인 완료':'IDLE','미완료 기록 발견':'RECOVERING'},
+ IDLE:{'실행 가능한 계획 수락':'RUNNING'},
+ RUNNING:{'다음 단계':'RUNNING','목록 완료':'IDLE','교체 수락':'PREEMPTING','정지 요청':'STOPPING','오류 또는 시간 초과':'RECOVERING'},
+ PREEMPTING:{'더 최신 목표 수락':'PREEMPTING','인계 완료':'RUNNING','정지 요청':'STOPPING','인계 실패':'RECOVERING'},
+ STOPPING:{'제어 정리 완료':'IDLE','정지 실패':'FAULTED'},
+ RECOVERING:{'복구 완료':'IDLE','상태 확인 불가':'FAULTED','정지 요청':'STOPPING'},
+ FAULTED:{'명시적 재초기화':'INITIALIZING'}
+ },
+ {
+ PENDING:{'슬롯 획득':'RUNNING','실행 전 교체':'SUPERSEDED','정지, 리셋 또는 인계 실패':'INTERRUPTED'},
+ RUNNING:{'다음 단계':'RUNNING','마지막 스킬 완료':'SUCCEEDED','실행 실패':'FAILED','교체 수락':'PREEMPTING','강제 중단':'INTERRUPTED'},
+ PREEMPTING:{'인계 성공':'PREEMPTED','인계 실패':'FAILED','정지 또는 리셋':'INTERRUPTED'},
+ SUPERSEDED:{},INTERRUPTED:{},SUCCEEDED:{},FAILED:{},PREEMPTED:{}
+ }]
+function transitions(state) {
+ get('state').value=state
+ const edges=Object.entries(machines[get('machine').selectedIndex][state])
+ get('meaning').textContent=edges.length?'':'이 계획은 종료됐습니다. 새 계획은 별도 ID로 추적합니다.'
+ get('edges').closest('table').hidden=!edges.length
+ get('edges').replaceChildren()
+ for(const [event,to] of edges){
+  const row=get('edges').insertRow()
+  row.insertCell().textContent=state
+  row.insertCell().textContent=event
+  row.insertCell().append(button(to,()=>transitions(to)))
+ }
+}
+function selectMachine(){
+ get('state').replaceChildren(...Object.keys(machines[get('machine').selectedIndex]).map(s=>new Option(s,s)))
+ transitions('RUNNING')
+}
+get('machine').onchange=selectMachine
+get('state').onchange=()=>transitions(get('state').value)
+selectMachine()
+</script>
+</details></html>

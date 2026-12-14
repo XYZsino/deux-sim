@@ -78,7 +78,23 @@ def check_rgbd_and_tracking():
     assert set(tracker.update(items + [other], [])) == {"cola_2", "cola_3", "gopizza"}
 
 
+def check_display_pickup_limits():
+    from primitive_pick import pickup_actions
+
+    context = dict(origin=np.array([5.06, -10.055, .09]), height=1.02, shelf_center_y=-9.60,
+                   hand_contacts=lambda sim: {"left": [], "right": []})
+    for kind, y in (("gopizza", -8.70), ("gopizza", -8.92), ("cola", -10.56)):
+        pickup_actions(None, None, "left", kind, context, kind=kind, position=[5.54, y, 1.11])
+    try:
+        pickup_actions(None, None, "left", "gopizza", context, kind="gopizza", position=[5.54, -8.4, 1.11])
+    except RuntimeError as exc:
+        assert "outside the pickup shelf" in str(exc)
+    else:
+        raise AssertionError("Accepted a target beyond the shelf")
+
+
 if __name__ == "__main__":
     check()
     check_rgbd_and_tracking()
+    check_display_pickup_limits()
     print("RGB-D detection, pixel masks, temporal IDs and occlusion checks passed.")

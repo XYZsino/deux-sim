@@ -43,11 +43,13 @@ if "DEUX_ORDER_SEED" in os.environ:
     from cafe_order import sample_order
     order = sample_order(order, int(os.environ["DEUX_ORDER_SEED"]))
 display_template = json.loads((ROOT/"order-cans-4x3-pizzas-1x4.json").read_text())
-# Fill three columns per row. Additional rows occupy the free side of the can display.
+# Fill the left shelf in contiguous product groups, three items per row.
+display_columns = (5.54, 5.66, 5.78)
 pizza_example = next(i for i in display_template["items"] if i["kind"] == "gopizza")
 pizza_slots = []
-for y in (-10.40, -10.62, -10.84, -11.02, -9.44, -9.22):
-    for x in (5.54, 5.685, 5.83):
+for row in range(6):
+    y = -8.70 - .22 * row
+    for x in display_columns:
         index = len(pizza_slots) + 1
         pizza_slots.append({**pizza_example, "id": "gopizza" if index == 1 else f"gopizza_{index}",
                             "pose": [x, y, *pizza_example["pose"][2:]]})
@@ -58,8 +60,12 @@ can_slots.sort(key=lambda item: tuple(reversed(item["id"].split("_")[1:])))
 display_slots = {"gopizza": pizza_slots, "cola": can_slots}
 if "DEUX_DISPLAY_COUNTS" in os.environ:
     display_counts = json.loads(os.environ["DEUX_DISPLAY_COUNTS"])
-    stock = [item for kind, count in display_counts.items()
-             for item in display_slots[kind][:count]]
+    stock = pizza_slots[:display_counts.get("gopizza", 0)]
+    pizza_rows = (len(stock) + 2) // 3
+    for i, item in enumerate(can_slots[:display_counts.get("cola", 0)]):
+        # Match the nominal 18 cm lateral spacing of the GR00T can shelf.
+        y = -8.70 - .22 * pizza_rows - .18 * (i // 3)
+        stock.append({**item, "pose": [display_columns[i % 3], y, *item["pose"][2:]]})
     order = {**display_template, "items": stock,
              "counts": {k: min(order["counts"].get(k, 0), n) for k, n in display_counts.items()}}
 
@@ -137,7 +143,6 @@ if tray:
                            color=(.50,.33,.18)))
 kinds = {item["id"]: item["kind"] for item in order["items"]}
 for item in order["items"]:
-    bag = item["kind"] == "breadbag"
     if item["kind"] == "cola":
         can = ASSETS / "coca_cola_355ml"
         scene.add(rss.body(name=item["id"], at=tuple(item["pose"][:3]), quat=tuple(item["pose"][3:]),
@@ -152,11 +157,13 @@ for item in order["items"]:
                            mass=.09, friction=.8))
         continue
     raise ValueError(item["kind"])
-scene.add(rss.CameraSpec(name="shelf_overhead", eye=(5.68, -10.055, 2.50),
-                         look_at=(5.68, -10.055, 1.11), up=(0, 1, 0),
+# The three-column display spans y=-10.56 to -8.70, north of the original layout.
+shelf_center_y = -9.60 if "DEUX_DISPLAY_COUNTS" in os.environ else -10.055
+scene.add(rss.CameraSpec(name="shelf_overhead", eye=(5.68, shelf_center_y, 2.50),
+                         look_at=(5.68, shelf_center_y, 1.11), up=(0, 1, 0),
                          width=1100, height=800, fov_y=82))
-scene.add(rss.CameraSpec(name="shelf_oblique", eye=(5.15, -10.055, 2.35),
-                         look_at=(5.68, -10.055, 1.11), up=(0, 1, 0),
+scene.add(rss.CameraSpec(name="shelf_oblique", eye=(5.15, shelf_center_y, 2.35),
+                         look_at=(5.68, shelf_center_y, 1.11), up=(0, 1, 0),
                          width=1100, height=800, fov_y=82))
 scene.add(rss.CameraSpec(name="pickup", eye=station(-2.30,-1.0,1.80), look_at=station(.88,.10,1.23),
                          up=(0,0,1), width=800,height=600,fov_y=58))
@@ -252,7 +259,7 @@ routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, heig
 from delivery import deliver_order, delivery_plan
 from functools import partial
 costmap = PlanarCostmap(obstacle_bounds)
-delivery_context = dict(kinds=kinds, counts=order["counts"], origin=origin, height=height, costmap=costmap, table_dock=route[-1],
+delivery_context = dict(kinds=kinds, counts=order["counts"], shelf_center_y=shelf_center_y, origin=origin, height=height, costmap=costmap, table_dock=route[-1],
                         tray=tray, hand_contacts=hand_contacts)
 routines["deliver_order"] = partial(deliver_order, context=delivery_context)
 

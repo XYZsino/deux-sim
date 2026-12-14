@@ -62,12 +62,12 @@ for j in range(3):
     box('9cbcc1',(panel_front-.0325,.54,1.595-.115*j),(.005,.205,.012))
 for y,z in [(-.19,1.56),(-.51,1.45),(-.78,1.63)]:
     disc(black,(panel_front-.0115,y,z),.099,(0,1,0))
-# Customer-facing payment terminal and a small angled sign at opposite ends.
-for y in (-1.23,1.22):
-    box(black,(.11,y,1.032),(.125,.18,.024))
-    box(black,(.13,y,1.084),(.035,.065,.09))
-    tilted_box(black,(.11,y,1.16),(.024,.18,.14),-.38)
-    tilted_box('73949a',(.096,y,1.166),(.004,.153,.108),-.38)
+# Keep the right-hand sign; the left counter extension holds merchandise.
+y = -1.23
+box(black,(.11,y,1.032),(.125,.18,.024))
+box(black,(.13,y,1.084),(.035,.065,.09))
+tilted_box(black,(.11,y,1.16),(.024,.18,.14),-.38)
+tilted_box('73949a',(.096,y,1.166),(.004,.153,.108),-.38)
 box(black,(panel_front-.025,.10,1.80),(.034,.074,.032))
 # The side wall meets the timber surround just outside the counter.
 box('93462e',(-.57,-1.94,1.53),(3.52,.064,3.06))

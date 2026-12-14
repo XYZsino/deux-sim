@@ -111,7 +111,8 @@ def pickup_actions(sim, session, side, target, context, *, kind, position):
     position = np.asarray(position, dtype=float)
     if position.shape != (3,) or not np.isfinite(position).all():
         raise ValueError("Expected a finite world-frame pickup position")
-    shelf_x, shelf_y, shelf_z = position - context["origin"]
+    shelf_x, _, shelf_z = position - context["origin"]
+    shelf_y = position[1] - context.get("shelf_center_y", context["origin"][1])
     if not (.44 < shelf_x < .81 and abs(shelf_y) < 1 and abs(shelf_z - context["height"]) < .02):
         raise RuntimeError(f"{target} is outside the pickup shelf")
     dx, dy, yaw, lift = calibration["dock"]

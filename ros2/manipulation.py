@@ -1,5 +1,6 @@
 """Camera observations and single-arm primitives executed on the simulator thread."""
 import os
+import time
 
 import mujoco
 import numpy as np
@@ -7,6 +8,7 @@ from scipy.spatial.transform import Rotation
 
 from deux_sim_io import CAMERAS
 from pick_tools import held_objects
+from skill_runtime import arm_names as _arm_names, target_values, trajectory_points
 
 
 def _base(sim):
@@ -38,17 +40,9 @@ def _localize(sim, name, camera, objects):
         rig.close()
 
 
-def _arm_names(side):
-    return [f"arm_{side[0]}_joint{i}" for i in range(1, 8)]
-
-
 def _target(spec):
-    pos = np.array([spec["position"][k] for k in "xyz"])
-    quat = np.array([spec["orientation"][k] for k in "xyzw"])
-    if (pos.shape != (3,) or quat.shape != (4,) or not np.isfinite(pos).all()
-            or not np.isclose(np.linalg.norm(quat), 1., atol=1e-3)):
-        raise ValueError("Expected finite base_link position and unit xyzw quaternion")
-    return pos, Rotation.from_quat(quat)
+    pos, quat = target_values(spec)
+    return np.array(pos), Rotation.from_quat(quat)
 
 
 def _check_path(live, side, positions):
@@ -97,30 +91,6 @@ def _check_path(live, side, positions):
         count = max(1, int(np.ceil(np.max(abs(end - start)) / .02)))
         for i in range(1, count + 1):
             check(start + (end - start) * (i / count))
-
-
-def trajectory_points(side, traj):
-    pts = traj["points"]
-    header = traj.get("header", {})
-    stamp = header.get("stamp", {})
-    if header.get("frame_id", "") not in ("", "base_link") or any(stamp.values()):
-        raise ValueError("Only relative trajectories in base_link are supported")
-    if traj["joint_names"] != _arm_names(side) or not 2 <= len(pts) <= 1000:
-        raise ValueError("Expected 2..1000 waypoints in the selected arm's joint order")
-    if any(p.get(k) for p in pts for k in ("velocities", "accelerations", "effort")):
-        raise ValueError("Expected position-only trajectory")
-    q = np.array([p["positions"] for p in pts])
-    durations = [p["time_from_start"] for p in pts]
-    if any(type(d["sec"]) is not int or type(d["nanosec"]) is not int
-           or d["sec"] < 0 or not 0 <= d["nanosec"] < 10**9 for d in durations):
-        raise ValueError("Waypoint times must be normalized, nonnegative durations")
-    t = np.array([d["sec"] + d["nanosec"] * 1e-9 for d in durations])
-    if (q.shape != (len(t), 7) or not np.isfinite(q).all() or
-            t[0] != 0 or t[-1] > 120 or np.any(np.diff(t) <= 0) or
-            np.any(abs(np.diff(q, axis=0)) > np.diff(t)[:, None] * 1.01)):
-        raise ValueError("Invalid joint limits, timing or speed (maximum 1 rad/s)")
-
-    return q, t
 
 
 def _trajectory(live, side, traj, target=None):
@@ -255,24 +225,55 @@ def _primitive(live, action, args):
 PRIMITIVES = ("navigate_to", "move_wrist", "move_joints", "set_gripper")
 
 
-def motion_routine(live, action, args):
+def _planned_motion(live, action, side, target, stopping):
+    from behavior_manager import record_duration
+    from curobo_planner import snapshot
+    from planner_worker import PlannerWorker
+    from skill_runtime import async_request
+
+    pos, rot = _target(target)
+    names = _arm_names(side)
+    if getattr(live, "planner_worker", None) is None:
+        live.planner_worker = PlannerWorker()
+    worker = live.planner_worker
+    started = time.perf_counter()
+    with async_request(live, action, 300, stopping) as (token, deadline, check):
+        try:
+            initial = snapshot(live, side)
+            key = (live.generation, side, len(initial[2]), initial[6])
+            yield from worker.request(token, key, side, names, initial, None, deadline, check)
+            # Warm-up may take seconds. Capture the actual start state only after readiness.
+            state = snapshot(live, side)
+            payload = tuple(held_objects(live, side))
+            if len(state[2]) != len(initial[2]):
+                raise RuntimeError("Payload changed during warm-up")
+            origin, base = _base(live.sim)
+            goal = ((origin + base.apply(pos), base * rot), action == "solve_ik")
+            check()
+            result = yield from worker.request(token, key, side, names, state, goal, deadline, check)
+            check()
+            if tuple(held_objects(live, side)) != payload:
+                raise RuntimeError("Grasp changed during planning")
+            if action == "solve_ik":
+                return result
+            if action == "plan_motion":
+                _check_path(live, side, np.array([p["positions"] for p in result["points"]]))
+                return dict(trajectory=result)
+            routine = _trajectory(live, side, result, target)
+        finally:
+            record_duration(live, "motion_planning", started)
+        check()
+    return (yield from routine)
+
+
+def motion_routine(live, action, args, stopping=None):
     if action in PRIMITIVES:
         return _primitive(live, action, args)
     side = args["side"]
     if side not in ("left", "right"):
         raise ValueError("Expected left or right")
     if action in ("solve_ik", "plan_motion", "move_to_pose"):
-        from curobo_planner import plan
-        pos, rot = _target(args["target"])
-        origin, base = _base(live.sim)
-        goal = (origin + base.apply(pos), base * rot)
-        if action == "solve_ik":
-            return plan(live, side, _arm_names(side), goal, ik_only=True)
-        traj = plan(live, side, _arm_names(side), goal)
-        if action == "plan_motion":
-            _check_path(live, side, np.array([p["positions"] for p in traj["points"]]))
-            return dict(trajectory=traj)
-        routine = _trajectory(live, side, traj, args["target"])
+        return _planned_motion(live, action, side, args["target"], stopping)
     elif action == "execute_trajectory":
         routine = _trajectory(live, side, args["trajectory"])
     elif action == "close_gripper":
@@ -291,8 +292,6 @@ def dispatch(live, action, args):
     if live.script or (action in PRIMITIVES and live.run_budget):
         raise ValueError("Executor busy")
     routine = motion_routine(live, action, args)
-    if action in ("solve_ik", "plan_motion"):
-        return routine
     name = action if action in PRIMITIVES else f"{action}/{args['side']}"
     serial = live.start_script(execute(routine), name=name, drives_page=True)
     return dict(pid=os.getpid(), serial=serial)

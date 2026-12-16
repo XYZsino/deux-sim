@@ -1,5 +1,7 @@
 """Bind plan steps without starting a second simulator script."""
 from dataclasses import dataclass
+from contextlib import contextmanager
+from uuid import uuid4
 import json
 import math
 import time
@@ -19,8 +21,73 @@ FIELDS = {
 }
 
 
+def arm_names(side):
+    return [f"arm_{side[0]}_joint{i}" for i in range(1, 8)]
+
+
 def number(value):
     return type(value) in (float, int) and math.isfinite(value)
+
+
+def target_values(spec):
+    pos = [spec["position"][k] for k in "xyz"]
+    quat = [spec["orientation"][k] for k in "xyzw"]
+    if not all(map(number, pos + quat)) or abs(math.hypot(*quat) - 1) > .00101:
+        raise ValueError("Expected finite base_link position and unit xyzw quaternion")
+    return pos, quat
+
+
+def trajectory_points(side, traj):
+    import numpy as np
+    pts = traj["points"]
+    header = traj.get("header", {})
+    stamp = header.get("stamp", {})
+    if header.get("frame_id", "") not in ("", "base_link") or any(stamp.values()):
+        raise ValueError("Only relative trajectories in base_link are supported")
+    if traj["joint_names"] != arm_names(side) or not 2 <= len(pts) <= 1000:
+        raise ValueError("Expected 2..1000 waypoints in the selected arm's joint order")
+    if any(p.get(k) for p in pts for k in ("velocities", "accelerations", "effort")):
+        raise ValueError("Expected position-only trajectory")
+    q = np.array([p["positions"] for p in pts])
+    durations = [p["time_from_start"] for p in pts]
+    if any(type(d["sec"]) is not int or type(d["nanosec"]) is not int
+           or d["sec"] < 0 or not 0 <= d["nanosec"] < 10**9 for d in durations):
+        raise ValueError("Waypoint times must be normalized, nonnegative durations")
+    t = np.array([d["sec"] + d["nanosec"] * 1e-9 for d in durations])
+    if (q.shape != (len(t), 7) or not np.isfinite(q).all() or
+            t[0] != 0 or t[-1] > 120 or np.any(np.diff(t) <= 0) or
+            np.any(abs(np.diff(q, axis=0)) > np.diff(t)[:, None] * 1.01)):
+        raise ValueError("Invalid joint limits, timing or speed (maximum 1 rad/s)")
+
+    return q, t
+
+
+def _owner(live):
+    return getattr(live, "remote_skill", None), live.generation, live.resets
+
+
+@contextmanager
+def async_request(live, kind, timeout, stopping):
+    from handoff import ToolStopped
+
+    owner = _owner(live)
+    token = uuid4().hex
+    deadline = time.monotonic() + timeout
+    live.async_request = dict(request_id=token, kind=kind, started=time.monotonic())
+
+    def check():
+        if (not live.async_request or live.async_request["request_id"] != token
+                or _owner(live) != owner or (stopping and stopping())):
+            raise ToolStopped("Async request superseded")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{kind} deadline exceeded")
+
+    try:
+        check()
+        yield token, deadline, check
+    finally:
+        if live.async_request and live.async_request["request_id"] == token:
+            live.async_request = None
 
 
 @dataclass(frozen=True)
@@ -39,18 +106,12 @@ class Skill:
             return (yield from live_pick(live, stopping=stopping, **self.args))
         from manipulation import motion_routine
         if self.name == "move_to_pose":
-            from behavior_manager import record_duration
-            started = time.perf_counter()
-            try:
-                routine = motion_routine(live, self.name, self.args)
-            finally:
-                record_duration(live, "motion_planning", started)
-        else:
-            routine = motion_routine(live, self.name, self.args)
+            return (yield from motion_routine(live, self.name, self.args, stopping))
+        routine = motion_routine(live, self.name, self.args)
         return (yield from routine)
 
 
-def bind(step, routines, *, gui=False):
+def bind(step, routines, *, gui=False, supported=FIELDS):
     if not isinstance(step, str):
         raise ValueError("Expected a tool ID or JSON string")
     if step in TOOLS and step in routines:
@@ -61,7 +122,7 @@ def bind(step, routines, *, gui=False):
         raise ValueError(f"Unavailable tool: {step}")
     args = json.loads(step)
     name = args.pop("skill", None)
-    if not isinstance(name, str) or name not in FIELDS:
+    if not isinstance(name, str) or name not in supported:
         raise ValueError("Unknown skill")
     if name == "groot_pick":
         args.setdefault("port", 5555)
@@ -78,18 +139,15 @@ def bind(step, routines, *, gui=False):
     if name == "set_gripper" and type(args["close"]) is not bool:
         raise ValueError("Expected boolean close")
     if name == "move_joints":
-        from manipulation import _arm_names
         names, positions = args["joint_names"], args["positions"]
-        allowed = _arm_names(args["side"]) + ["lift_joint"]
+        allowed = arm_names(args["side"]) + ["lift_joint"]
         if (not isinstance(names, list) or not names or any(n not in allowed for n in names)
                 or len(set(names)) != len(names) or not isinstance(positions, list)
                 or len(positions) != len(names) or not all(map(number, positions))):
             raise ValueError("Expected distinct joint names and matching finite positions")
     if name in ("move_wrist", "move_to_pose"):
-        from manipulation import _target
-        _target(args["target"])
+        target_values(args["target"])
     if name == "execute_trajectory":
-        from manipulation import trajectory_points
         trajectory_points(args["side"], args["trajectory"])
     if name == "groot_pick":
         if (not isinstance(args["target"], str) or not args["target"].startswith("cola")

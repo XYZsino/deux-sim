@@ -157,20 +157,19 @@ def policy_io(sim, coords, dofs, cameras, rigs, ids):
     return measure, observe, execute
 
 
-def live_request(socket, stopping, endpoint, **data):
-    from handoff import ToolStopped
+def live_request(live, socket, stopping, endpoint, **data):
+    from skill_runtime import async_request
 
-    socket.send(msgpack.packb(dict(endpoint=endpoint, data=data), default=encode_array),
-                flags=zmq.DONTWAIT)
-    deadline = perf_counter() + 120
-    while True:
-        if stopping():
-            raise ToolStopped()
-        if socket.poll(0, zmq.POLLIN):
-            return receive(socket)
-        if perf_counter() >= deadline:
-            raise TimeoutError("GR00T policy response timed out")
-        yield
+    # Each execution owns its REQ socket. Closing it discards any late reply.
+    with async_request(live, "groot_" + endpoint, 120, stopping) as (_, _, check):
+        socket.send(msgpack.packb(dict(endpoint=endpoint, data=data), default=encode_array),
+                    flags=zmq.DONTWAIT)
+        while not socket.poll(0, zmq.POLLIN):
+            check()
+            yield
+        reply = receive(socket)
+        check()
+        return reply
 
 
 def live_pick(live, target, steps, horizon, port, stopping):
@@ -197,14 +196,14 @@ def live_pick(live, target, steps, horizon, port, stopping):
         socket = zmq.Context.instance().socket(zmq.REQ)
         stack.callback(socket.close, linger=0)
         socket.connect(f"tcp://127.0.0.1:{port}")
-        yield from live_request(socket, stopping, "reset")
+        yield from live_request(live, socket, stopping, "reset")
         cameras, rigs, ids = policy_cameras(sim, target, stack)
         _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
         for start in range(0, steps, horizon):
             observation = observe()
             started = perf_counter()
             try:
-                reply = yield from live_request(socket, stopping, "get_action", observation=observation)
+                reply = yield from live_request(live, socket, stopping, "get_action", observation=observation)
             finally:
                 record_duration(live, "policy_request", started)
             poses, fingers = action_chunk(reply)

@@ -7,15 +7,12 @@ import mujoco
 import numpy as np
 from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation
-from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
-from curobo.scene import Cuboid, Scene
-from curobo.types import GoalToolPose, JointState, Pose
 from pick_tools import held_objects
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _arm_config(side, names, directory, spheres, model):
+def _arm_config(side, names, directory, spheres, exclude_wrist):
     source = ET.parse(ROOT / "run/mobile_deux.urdf")
     links = ["lift", *(f"{side}_arm_{i}" for i in range(1, 8)), f"{side}_arm_hand"]
     robot = ET.Element("robot", name="deux_arm")
@@ -36,8 +33,7 @@ def _arm_config(side, names, directory, spheres, model):
     # Link seven and the palm form one fixed assembly connected to link six.
     ignores[links[-3]].append(links[-1])
     # DEUX's convex wrist housings overlap at home; honor this specific simulator exclusion.
-    a, b = sorted(model.body(f"deux_{side}_arm_{i}").id for i in (5, 7))
-    if ((a << 16) + b) in model.exclude_signature:
+    if exclude_wrist:
         ignores[links[5]].append(links[7])
     return {"robot_cfg": {"load_dynamics": True, "kinematics": dict(
         urdf_path=str(urdf), base_link="lift", tool_frames=[links[-1]],
@@ -123,25 +119,44 @@ def _scene(live, side):
         else:
             xyz = lift_inv.apply(center - lift.xpos)
             quat = (lift_inv * orientation).as_quat(scalar_first=True)
-            boxes.append(Cuboid(name=f"geom_{i}", pose=[*xyz, *quat], dims=(2 * half).tolist()))
+            boxes.append(dict(name=f"geom_{i}", pose=[*xyz, *quat], dims=(2 * half).tolist()))
     arm[f"{side}_arm_hand"] = [dict(center=row[:3], radius=row[3]) for row in hand]
-    return Scene(cuboid=boxes), arm, hand, inertial, lift.xpos.copy(), lift_inv
+    return boxes, arm, hand, inertial, lift.xpos.copy(), lift_inv
 
 
-def plan(live, side, names, target_world, ik_only=False):
-    scene, spheres, hand, inertial, origin, lift_inv = _scene(live, side)
-    sim = live.sim
-    key = (side, len(hand))
-    if not hasattr(sim, "_deux_planners"):
-        sim._deux_planners = {}
-    if key not in sim._deux_planners:
-        with TemporaryDirectory() as directory:
-            robot = _arm_config(side, names, directory, spheres, sim.pipeline.solver.mj_model)
-            cfg = MotionPlannerCfg.create(robot=robot, scene_model=scene, collision_cache={"obb": 128},
-                graph_planner_algorithm="rrt", always_run_trajopt=True, interpolation_dt=.02,
-                position_tolerance=.003, orientation_tolerance=.03, num_ik_seeds=16, num_trajopt_seeds=4)
-            sim._deux_planners[key] = MotionPlanner(cfg)
-    planner = sim._deux_planners[key]
+def snapshot(live, side):
+    """Only copies and lift-frame geometry cross the process boundary."""
+    boxes, arm, hand, inertial, origin, lift_inv = _scene(live, side)
+    model = live.sim.pipeline.solver.mj_model
+    a, b = sorted(model.body(f"deux_{side}_arm_{i}").id for i in (5, 7))
+    exclude = ((a << 16) + b) in model.exclude_signature
+    q = live.sim.state.joint_q.numpy()[live.session.arms[side].ik.arm_coords].copy()
+    return boxes, arm, hand, inertial, origin, lift_inv, exclude, q
+
+
+def initialize(side, names, snapshot):
+    from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
+    from curobo.scene import Cuboid, Scene
+
+    boxes, spheres, _, _, _, _, exclude, _ = snapshot
+    with TemporaryDirectory() as directory:
+        robot = _arm_config(side, names, directory, spheres, exclude)
+        scene = Scene(cuboid=[Cuboid(**box) for box in boxes])
+        cfg = MotionPlannerCfg.create(robot=robot, scene_model=scene, collision_cache={"obb": 128},
+            graph_planner_algorithm="rrt", always_run_trajopt=True, interpolation_dt=.02,
+            position_tolerance=.003, orientation_tolerance=.03, num_ik_seeds=16, num_trajopt_seeds=4)
+        planner = MotionPlanner(cfg)
+    if not planner.warmup(num_warmup_iterations=1):
+        raise RuntimeError("cuRobo warm-up failed")
+    return planner
+
+
+def plan(planner, side, names, snapshot, target_world, ik_only):
+    from curobo.scene import Cuboid, Scene
+    from curobo.types import GoalToolPose, JointState, Pose
+
+    boxes, _, hand, inertial, origin, lift_inv, _, q = snapshot
+    scene = Scene(cuboid=[Cuboid(**box) for box in boxes])
     planner.update_world(scene)
     frame = f"{side}_arm_hand"
     params = planner.kinematics.config.kinematics_config
@@ -151,8 +166,6 @@ def plan(live, side, names, target_world, ik_only=False):
     mass, com, inertia = inertial
     tensor = params.link_spheres.new_tensor
     planner.update_link_inertial(frame, mass, tensor(com), tensor(inertia))
-    ik = live.session.arms[side].ik
-    q = sim.state.joint_q.numpy()[ik.arm_coords]
     if list(planner.joint_names) != names:
         raise ValueError("Planner joint order differs from the simulator")
     start = JointState.from_position(planner.default_joint_state.position.new_tensor(q[None]), joint_names=names)

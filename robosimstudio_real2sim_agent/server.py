@@ -966,6 +966,8 @@ class LiveServer:
                 self.stop_scripts("the server stopped")
             except Exception:
                 print(f"[live] the take could not be finished:\n{traceback.format_exc()[-3000:]}", file=sys.stderr)
+            if getattr(self, "planner_worker", None):
+                self.planner_worker.close()
             self.socket.close()
             self.bus.close()
             self.session.close()

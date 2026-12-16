@@ -46,22 +46,40 @@ code,time{font:13px ui-monospace,monospace}code{color:#155caa}time{white-space:n
 #detail{font-size:12px;color:#526684;overflow-wrap:anywhere}#explain{background:#f1f6fd;padding:14px 16px;border-radius:8px;overflow-wrap:anywhere}
 [hidden]{display:none!important}.empty{padding:32px 0;color:#64748b}
 @media(max-width:880px){.metrics{grid-template-columns:1fr 1fr;row-gap:14px}nav{gap:12px}nav button{font-size:13px}.metric b{font-size:16px}section{padding:14px}.scroll table{min-width:630px}h1{font-size:16px}.tools .bar{max-width:100%}}
+#stateTools button[aria-pressed=true]{background:#205cc8;color:white}
+#stateTools,#stateBar{gap:6px}#states button{font-size:13px;padding:6px 10px}
+#stateGrid{display:grid;grid-template-columns:minmax(0,1fr) 265px;border:1px solid #dce3ed;border-radius:10px;overflow:hidden;margin:12px 0}
+#stateMap{overflow:auto;max-height:75vh;background:radial-gradient(#dfe6f0 .85px,transparent 1px) 0 0/16px 16px}
+#stateMap svg{min-width:780px}
+#stateMap g:focus-visible{outline:2px dashed #122849}
+#stateInfo{padding:16px;background:#f5f8fd;overflow-wrap:anywhere;color:#435978}
+#stateInfo h3{font-size:18px;margin:5px 0 12px;color:#1e3756}
+#stateInfo code{display:block;margin-top:12px;font-size:12px}
+#statePosition{color:#08765a;font-size:13px;font-weight:650}
+@media(max-width:1080px){#stateGrid{grid-template-columns:minmax(0,1fr)}}
 </style></head>
 <body>
 <header><div class="wrap"><div class="row"><div class="bar"><strong class="logo">DEUX</strong><h1>Behavior Manager</h1></div><span id="health">연결 확인 중</span></div><nav id="tabs"></nav></div></header>
 <main>
 <div class="row tools"><div class="bar"><button id="live">실시간</button><select aria-label="에피소드 선택" id="episodes"></select><select id="examples" aria-label="시나리오"></select></div><div class="bar"><span id="mode"></span><button id="export">JSON 내보내기 ↓</button></div></div>
 <div id="warning" role="status"></div><div class="metrics" id="metrics"></div>
+<section id="states" hidden>
+<div class="row"><h2>상태 전이</h2><div id="stateTools" class="bar"></div></div>
+<div id="stateGrid"><div id="stateMap"></div><aside id="stateInfo"></aside></div>
+<div class="row"><span id="statePosition"></span><div class="bar" id="stateBar">
+<button id="smaller" aria-label="축소">−</button><button id="scale" aria-label="기본 배율">100%</button><button id="larger" aria-label="확대">+</button><button id="downloadState">SVG 저장</button>
+</div></div><small id="stateNote"></small></section>
 <section id="view" hidden><div class="row"><h2 id="viewTitle"></h2><small id="hint"></small></div><div id="diagram"></div><div id="explain"></div></section>
 <section><div class="row"><h2>계획 실행 내역</h2><div class="bar"><small id="gapCount"></small><label>현재 단계 따라가기 <input type="checkbox" role="switch" id="follow" checked></label></div></div>
 <div class="scroll" id="execution"><table><thead><tr><th>단계</th><th>스킬</th><th>상태</th><th>시작 시각</th><th>종료 시각</th><th>소요 시간</th></tr></thead><tbody id="steps"></tbody></table></div>
-<div id="detail"></div>
+<div id="runtime" class="sub"></div><div id="detail"></div>
 <div class="bar" id="player"><button id="play" class="primary">▶ 재생</button><button id="back" aria-label="이전 이벤트">‹</button><input id="seek" type="range" min="0" max="0" value="0" aria-label="이벤트 탐색"><button id="next" aria-label="다음 이벤트">›</button><select id="speed" aria-label="재생 속도"><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="4">4×</option><option value="20">20×</option></select></div>
 <p id="focus" class="sub"></p></section>
 <section id="history" hidden><h2>계획 이력</h2><div class="scroll"><table><thead><tr><th>Plan ID</th><th>Revision</th><th>상태</th><th>완료</th><th>종료 사유</th></tr></thead><tbody id="plans"></tbody></table></div></section>
 <section><div class="row"><h2>이벤트 기록</h2><div class="bar"><small id="count"></small><select id="filter" aria-label="이벤트 종류"><option value="">전체 이벤트</option><option value="plan_">계획</option><option value="skill_">스킬</option><option value="error">오류 및 중단</option><option value="duration">계산 시간</option></select></div></div>
 <div class="scroll"><table><thead><tr><th>시각</th><th>계획</th><th>Rev</th><th>이벤트</th><th>스킬</th><th>세부 정보</th></tr></thead><tbody id="events"></tbody></table></div><button id="more" hidden>이전 기록 더 보기</button></section>
 </main>
+<script src="behavior-states.js"></script>
 <script>
 const $ = id => document.getElementById(id)
 const esc = value => String(value ?? '—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -70,13 +88,14 @@ const ms = value => value == null ? '—' : value.toFixed(1)+' ms'
 const tabs=['타임라인','구조도','생명주기','상태 전이','시퀀스','실행 이력']
 const scenarios=['정상 실행','Revision 교체','연속 교체','Clear and stop','스킬 시간 초과','VLA 대기 중 취소','호스트 재시작']
 const offline=location.protocol==='file:'
-let events=[],plans=[],episodes=[],episode='',mode='',tab=0,index=0,version=0,timer=null,showCount=60
-let lastId=0,gaps=[],playTime=null, sample=null,arrivals=[],age=Infinity,viewNode=0,source='',selectedPlan='',scenario=0
+let events=[],plans=[],episodes=[],episode='',mode='',tab=location.hash==='#states'?3:0,index=0,version=0,timer=null,showCount=60
+let lastId=0,gaps=[],playTime=null, sample=null,arrivals=[],age=Infinity,viewNode=0,selectedPlan='',scenario=0
 $('tabs').innerHTML=tabs.map((name,i)=>'<button data-tab="'+i+'">'+name+'</button>').join('')
 $('examples').innerHTML='<option value="">시나리오 시뮬레이션</option>'+scenarios.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join('')
 $('tabs').onclick=e=>{
  if(!e.target.dataset.tab)return
  tab=+e.target.dataset.tab
+ window.history.replaceState(null,'',location.href.split('#')[0]+(tab===3?'#states':''))
  render()
 }
 function demo(n){
@@ -128,7 +147,6 @@ function demo(n){
 }
 function reset(next){
  folds.clear();delete $('steps').dataset.position
- source=""
  version++
  pause()
  lastId=0;events=[];plans=[];gaps=[];episode='';mode=next;selectedPlan='';index=0;showCount=60
@@ -137,7 +155,6 @@ function reset(next){
  $('episodes').value=''
 }
 function simulate(n){
- source=""
  reset('demo')
  scenario=n
  $('examples').value=String(n)
@@ -175,7 +192,7 @@ async function historyView(id){
  reset('history')
  episode=id
  $('episodes').value=id
- if(!offline)window.history.replaceState(null,'','?episode='+encodeURIComponent(id))
+ if(!offline)window.history.replaceState(null,'','?episode='+encodeURIComponent(id)+location.hash)
  try{await load(id,version)}catch{$('warning').textContent='저장된 실행 기록을 읽지 못했습니다.'}
 }
 $('episodes').onchange=async e=>{
@@ -184,7 +201,7 @@ $('episodes').onchange=async e=>{
  else if(id)await historyView(id)
 }
 $('examples').onchange=e=>{if(e.target.value!=='')simulate(+e.target.value)}
-$('live').onclick=()=>{window.history.replaceState(null,'','/');reset('live');render()}
+$('live').onclick=()=>{window.history.replaceState(null,'','/'+location.hash);reset('live');render()}
 let lastList=0
 async function poll(){
  try{
@@ -215,7 +232,7 @@ function pause(){
 function seek(i){
  if(mode==='live'){mode='replay';version++}
  index=Math.max(0,Math.min(events.length-1,i))
- selectedPlan='';source=''
+ selectedPlan=''
  render()
 }
 function replay(){
@@ -256,8 +273,8 @@ $('export').onclick=()=>{
 const terminal=['succeeded','failed','superseded','interrupted','preempted']
 function describe(e){
  if(e.error)return e.error
- if(e.kind==='skill_succeeded'){
-  const start=events.find(row=>row.plan===e.plan&&row.kind==='skill_started'&&row.step_index===e.step_index)
+ if(e.kind==='skill_succeeded'||e.kind==='skill_child_succeeded'){
+  const start=events.find(row=>row.plan===e.plan&&row.kind===e.kind.replace('succeeded','started')&&row.step_index===e.step_index&&row.child_index===e.child_index)
   if(start)return '실행 '+ms((e.t-start.t)*1000)
  }
  if(e.duration_ms!=null)return ms(e.duration_ms)
@@ -277,7 +294,7 @@ function logRows(){
   const e=events[i]
   if(f==='error'?!e.error:f==='duration'?e.duration_ms==null:!e.kind.startsWith(f))continue
   if(++total>showCount)continue
-  rows.push('<tr data-i="'+i+'" class="'+(i===index?'selected':'')+'"><td><time>'+clock(e.t)+'</time></td><td>'+esc(e.plan)+'</td><td>'+esc(e.list_revision)+'</td><td><code>'+esc(e.kind)+'</code></td><td>'+esc(e.step||'—')+'</td><td>'+esc(describe(e))+'</td></tr>')
+  rows.push('<tr data-i="'+i+'" class="'+(i===index?'selected':'')+'"><td><time>'+clock(e.t)+'</time></td><td>'+esc(e.plan)+'</td><td>'+esc(e.list_revision)+'</td><td><code>'+esc(e.kind)+'</code></td><td>'+esc(e.child_step||e.step||'—')+'</td><td>'+esc(describe(e))+'</td></tr>')
  }
  $('events').innerHTML=rows.join('')||'<tr><td colspan="6">표시할 이벤트가 없습니다.</td></tr>'
  $('more').hidden=total<=showCount
@@ -319,7 +336,7 @@ $('follow').onchange=()=>{delete $('steps').dataset.position;render()}
 function execution(plan,state,now){
  const body=$('steps'),box=body.closest('.scroll')
  const previous=box.scrollTop
- const position=JSON.stringify([plan?.plan_id,state?.step_index])
+ const position=JSON.stringify([plan?.plan_id,state?.step_index,state?.child_index,state?.state])
  const moved=body.dataset.position!==position
  const follow=$('follow').checked
  if(body.dataset.plan!==plan?.plan_id){
@@ -327,24 +344,34 @@ function execution(plan,state,now){
   body.dataset.plan=plan?.plan_id||''
  }
  const finished=terminal.includes(state?.state)
- const rows=(plan?.steps||[]).map((name,i)=>{
+ function rowFor(name,key,status){
   const match=name.match(/^([^/]+)\/(left|right)\/(gopizza|cola)\/(\d+)$/)
   const group=match?(match[3]==='cola'?'콜라 ':'피자 ')+match[4]+' · '+(match[2]==='left'?'왼손':'오른손'):''
-  return {name:match?match[1]:name,group,i,status:i<state.completed?'succeeded':finished?'skipped':'waiting'}
- })
+  return {name:match?match[1]:name,group,key,status}
+ }
+ const pending=finished?'skipped':'waiting'
+ const rows=(plan?.steps||[]).map((name,i)=>rowFor(name,String(i),i<state.completed?'succeeded':pending))
  let start,end
  for(let i=0;i<=index&&i<events.length;i++){
   const event=events[i]
   if(event.plan!==plan?.plan_id)continue
   start??=event.t
-  const row=rows[event.step_index]
   if(terminal.includes(event.state))end=event.t
+  const parent=rows[event.step_index]
+  if(!parent)continue
+  if(event.kind==='skill_expanded'){
+   parent.children=event.children.map((name,j)=>rowFor(name,parent.key+'.'+j,pending))
+   continue
+  }
+  const child=event.kind.startsWith('skill_child_')
+  const row=child?parent.children?.[event.child_index]:parent
   if(!row)continue
-  if(event.kind==='skill_started'){
+  const kind=event.kind.replace('skill_child_','skill_')
+  if(kind==='skill_started'){
    row.start=event.t;row.event=i;row.status='running'
-  }else if(event.kind==='skill_succeeded'||(row.start!=null&&row.end==null&&terminal.includes(event.state))){
+  }else if(kind==='skill_succeeded'||(row.start!=null&&row.end==null&&terminal.includes(event.state))){
    row.end=event.t
-   row.status=event.kind==='skill_succeeded'?'succeeded':event.state
+   row.status=kind==='skill_succeeded'?'succeeded':event.state
   }
  }
  $('elapsed').textContent=start==null?'—':seconds((end??now)-start)
@@ -352,32 +379,44 @@ function execution(plan,state,now){
  $('gapCount').textContent=gaps.length?'ROS 수신 공백 '+gaps.length+'건':''
  const badge=status=>'<span class="badge '+status+'">'+labels[status]+'</span>'
  const html=[]
- const current=state?.step_index
- for(let i=0;i<rows.length;){
-  const first=rows[i]
-  let last=i
-  if(first.group){
-   while(rows[last+1]?.group===first.group)last++
-   const key=String(i)
-   const here=i<=current&&current<=last
-   if(moved&&here&&follow)folds.delete(key)
-   const closed=folds.get(key)??!here
-   const active=rows.slice(i,last+1).find(r=>r.status!=='succeeded')||rows[last]
-   const status=first.start!=null&&active.status==='waiting'?'running':active.status
-   if(!follow)folds.set(key,closed)
-   html.push('<tr class="group"><td colspan="2"><button data-group="'+key+'" aria-expanded="'+!closed+'">'+
-    (closed?'▸ ':'▾ ')+(i+1)+'–'+(last+1)+'　'+first.group+'</button></td><td>'+badge(status)+'</td>'+
-    timing(first.start,first.start==null?null:active.end??(finished?end:null),now)+'</tr>')
-   if(closed){i=last+1;continue}
-  }
-  for(;i<=last;i++){
-   const r=rows[i]
-   const icon=r.status==='succeeded'?'✓':r.status==='running'?'▶':['waiting','skipped'].includes(r.status)?'○':'!'
-   const name=r.event==null?esc(r.name):'<button data-i="'+r.event+'" title="시작 시점으로 이동">'+esc(r.name)+'</button>'
-   html.push('<tr class="'+r.status+'" data-step="'+i+'"><td><span class="mark">'+icon+'</span>'+(i+1)+'</td><td>'+name+
-    '</td><td>'+badge(r.status)+'</td>'+timing(r.start,r.end,now)+'</tr>')
+ const current=String(state?.step_index)+(state?.child_index==null?'':'.'+state.child_index)
+ function branch(key,title,status,begin,finish,depth,here){
+  if(moved&&here&&(follow||status==='failed'))folds.delete(key)
+  const closed=folds.get(key)??(!here&&status!=='failed'&&status!=='running')
+  if(!follow)folds.set(key,closed)
+  html.push('<tr class="group" data-step="'+key+'"><td colspan="2" style="padding-left:'+(10+22*depth)+'px">'+
+   '<button data-group="'+key+'" aria-expanded="'+!closed+'">'+(closed?'▸ ':'▾ ')+esc(title)+'</button></td><td>'+
+   badge(status)+'</td>'+timing(begin,finish,now)+'</tr>')
+  return !closed
+ }
+ function draw(list,depth){
+  for(let i=0;i<list.length;){
+   const first=list[i]
+   let last=i
+   if(first.children){
+    const count=first.children.filter(r=>r.status==='succeeded').length
+    const title=(i+1)+'　'+first.name+' · '+count+' / '+first.children.length
+    if(branch(first.key,title,first.status,first.start,first.end,depth,i===state.step_index))draw(first.children,depth+1)
+    i++;continue
+   }
+   if(first.group){
+    while(list[last+1]?.group===first.group)last++
+    const members=list.slice(i,last+1)
+    const active=members.find(r=>r.status!=='succeeded')||list[last]
+    const status=first.start!=null&&active.status==='waiting'?'running':active.status
+    if(!branch('g'+first.key,first.group,status,first.start,first.start==null?null:active.end??(finished?end:null),
+               depth,members.some(r=>r.key===current))){i=last+1;continue}
+   }
+   for(;i<=last;i++){
+    const r=list[i]
+    const icon=r.status==='succeeded'?'✓':r.status==='running'?'▶':['waiting','skipped'].includes(r.status)?'○':'!'
+    const name=r.event==null?esc(r.name):'<button data-i="'+r.event+'" title="시작 시점으로 이동">'+esc(r.name)+'</button>'
+    html.push('<tr class="'+r.status+'" data-step="'+r.key+'"><td style="padding-left:'+(10+22*(depth+!!r.group))+'px">'+
+     '<span class="mark">'+icon+'</span>'+(i+1)+'</td><td>'+name+'</td><td>'+badge(r.status)+'</td>'+timing(r.start,r.end,now)+'</tr>')
+   }
   }
  }
+ draw(rows,0)
  const focused=body.contains(document.activeElement)?document.activeElement.dataset:null
  body.innerHTML=html.join('')||'<tr><td colspan="6">'+(plan?'clear_and_stop · 정지 요청':'활성 계획 없음')+'</td></tr>'
  if(focused)body.querySelector(focused.group!=null?'[data-group="'+focused.group+'"]':'[data-i="'+focused.i+'"]')?.focus({preventScroll:true})
@@ -388,18 +427,82 @@ function execution(plan,state,now){
 }
 const modules=[
  ['Task Manager','계획 생성','외부 클라이언트 · episode_id, plan_id와 revision을 부여해 로봇별 목록을 제출합니다.'],
- ['ROS 2 Bridge','병렬 콜백','ros2/node.py · sync_skill_list, submit_plan, get_plan 요청을 받아 ctl.sock으로 전달합니다.'],
+ ['ManagerNode','독립 프로세스','ros2/manager_node.py · 계획 서비스와 GUI 요청을 접수하고 상태를 발행합니다.'],
  ['Plan Executor','명령 검사 · FSM','ros2/plan_executor.py · _submit()이 중복과 순서를 검사하고 run()이 계획별 상태와 실행 슬롯을 관리합니다.'],
- ['Skill Runtime','공통 실행 · 시간 제한','ros2/skill_runtime.py · bind()와 execute()가 스텝을 파싱하고 제너레이터 종료와 시간 제한을 처리합니다.'],
- ['스킬 바인딩','시연 · 이동 · 모션 · VLA','tool_catalog.py, manipulation.py, run_gr00t.py · 장면별 제어와 결과 검증을 담당합니다.'],
+ ['Skill Runtime','단계 실행 · 시간 제한','deux_execution.py · ROS 액션으로 한 단계씩 요청하고 종료를 확인합니다.'],
+ ['ROS 2 Bridge','액션 · 소유권 확인','arm_action.py · 목표 UUID와 세션을 확인하고 시뮬레이터에 전달합니다.'],
  ['DEUX Simulator','단일 물리 실행 슬롯','server.py · LiveServer.tick_once()에서 제어 요청과 제너레이터를 처리합니다. 긴 동기 계산은 다음 틱을 지연시킬 수 있습니다.'],
- ['BehaviorManager','상태 · 복구','ros2/behavior_manager.py · manager()와 heartbeat()가 에피소드와 관리자 상태를 결정합니다.'],
+ ['BehaviorManager','상태 · 복구','ros2/behavior_manager.py · BehaviorManager와 heartbeat()가 에피소드와 관리자 상태를 결정합니다.'],
  ['SQLite','계획 · 이벤트','plans.sqlite3 · plans는 최신 상태, execution_events는 순서별 기록, recovery는 재시작 후 차단 사유를 보관합니다.'],
- ['상태 구독자','ROS 2 → 대시보드','node.py · 상태 변경과 약 10 Hz 샘플을 발행하며, 2초간 응답이 없으면 unavailable을 보고합니다.']]
-const transitions={
- pending:{running:'실행 시작',superseded:'실행 전 교체',failed:'등록 오류',interrupted:'중단',succeeded:'정지 명령 완료'},
- running:{preempting:'인계 요청',preempted:'revision 교체',failed:'오류 또는 시간 초과',interrupted:'중단',succeeded:'목록 완료'},
- preempting:{preempted:'인계 완료',failed:'인계 실패',interrupted:'중단'}}
+ ['관제 웹','ROS 2 · SQLite','dashboard.py · Manager의 상태 토픽과 SQLite 이력을 읽고 수신 공백을 기록합니다.']]
+let stateModel='Plan',choice='',zoom=1
+function resizeState(value){
+ zoom=Math.max(.5,Math.min(2.5,value))
+ const svg=$('stateMap').firstElementChild
+ svg.style.width=(zoom*100)+'%'
+ svg.style.minWidth=(zoom*780)+'px'
+ $('scale').textContent=Math.round(zoom*100)+'%'
+}
+$('smaller').onclick=()=>resizeState(zoom-.25)
+$('larger').onclick=()=>resizeState(zoom+.25)
+$('scale').onclick=()=>resizeState(1)
+$('downloadState').onclick=()=>saveSvg($('stateMap').firstElementChild,'deux-states-'+stateModel)
+function drawState(){
+ const view=stateDiagram(stateModel,choice)
+ $('stateTools').innerHTML=view.tools
+ $('stateMap').innerHTML=svgMarkup(view.body,594)
+ $('stateInfo').innerHTML='<small>'+view.tag+'</small><h3>'+view.title+'</h3>'+view.details+'<code>'+view.source+'</code>'
+ $('stateNote').textContent=view.note
+ resizeState(zoom)
+}
+$('stateTools').onclick=e=>{
+ if(e.target.dataset.model)stateModel=e.target.dataset.model
+ else if(e.target.id!=='allStates')return
+ choice=''
+ drawState()
+ render()
+ $('stateTools').querySelector('[aria-pressed=true]').focus({preventScroll:true})
+}
+function selectState(e){
+ const id=e.target.closest('[data-id]')?.dataset.id
+ if(!id)return
+ choice=choice===id?'':id
+ drawState()
+ render()
+ if(e.type==='keydown')$('stateMap').querySelector('[data-id="'+id+'"]').focus({preventScroll:true})
+}
+$('stateMap').onclick=selectState
+$('stateMap').onkeydown=e=>{
+ if(['Enter',' '].includes(e.key)){e.preventDefault();selectState(e)}
+}
+function showState(planId,state,manager,runtime,connected){
+ if(!$('stateMap').firstElementChild)drawState()
+ const live=mode==='live'
+ let position={Plan:state?.state,Manager:manager,Worker:runtime?.planner_state}[stateModel]
+ if(stateModel==='Skill'){
+  for(let i=index;i>=0;i--){
+   const row=events[i]
+   if(row.plan!==planId)continue
+   if(Object.hasOwn(diagrams.Skill.nodes,row.kind)){position=row.kind;break}
+   if(mode==='demo'&&terminal.includes(row.state)&&row.state!=='succeeded'&&row.step){
+    position='skill_'+row.state
+    break
+   }
+  }
+ }
+ const label=live?'실시간':mode==='demo'?'예시 시점':'기록 시점'
+ if(live&&!connected)position=null
+ const map=$('stateMap')
+ map.querySelector('.stateMark')?.remove()
+ if(Object.hasOwn(diagrams[stateModel].nodes,position)){
+  const g=map.querySelector('[data-id="'+position+'"]')
+  const b=g.getBBox()
+  g.insertAdjacentHTML('beforeend','<circle class="stateMark" cx="'+(b.x+b.width-4)+'" cy="'+(b.y+4)+'" r="7" fill="#069b72" stroke="white" stroke-width="2"/>')
+  $('statePosition').textContent='● '+label+(stateModel==='Manager'&&!live?' 추정':'')+' · '+position
+ }else{
+  $('statePosition').textContent=live&&!connected?'실시간 상태 수신 대기':stateModel==='Worker'&&!live?'Worker 상태는 이력에 저장되지 않습니다.':'해당 시점의 상태 정보가 없습니다.'
+ }
+}
 const header='<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="#6b89ad"/></marker></defs>'
 function rect(x,y,w,title,sub,hot=false,action=''){
  return '<g '+action+' class="'+(hot?'hot':'')+'"><rect x="'+x+'" y="'+y+'" width="'+w+'" height="64" rx="9" fill="#f4f7fc" stroke="#c3d1e4"/><text x="'+(x+w/2)+'" y="'+(y+26)+'" text-anchor="middle" font-weight="650">'+esc(title)+'</text><text x="'+(x+w/2)+'" y="'+(y+47)+'" text-anchor="middle" style="font-size:12px">'+esc(sub)+'</text></g>'
@@ -408,7 +511,8 @@ function arrow(x,y,x2,y2,active=false){
  return '<path class="'+(active?'trace':'')+'" d="M'+x+' '+y+' L'+x2+' '+y2+'" stroke="#6b89ad" stroke-width="1.6" marker-end="url(#arrow)"/>'
 }
 function diagram(e,manager){
- $('view').hidden=tab===0||tab===5
+ $('states').hidden=tab!==3
+ $('view').hidden=tab===0||tab===3||tab===5
  $('history').hidden=tab!==5
  if($('view').hidden)return
  $('viewTitle').textContent=tabs[tab]
@@ -433,18 +537,6 @@ function diagram(e,manager){
    })
   })
   note='관리자는 한 에피소드에서 여러 계획을 관리합니다. 스킬은 제너레이터가 반환하거나 예외로 끝날 때까지 실행되며 교체 시 close()로 정리됩니다.'
- }else if(tab===3){
-  const from=source||Object.keys(transitions).find(s=>s===e?.state)||events.slice(0,index).findLast(row=>row.plan===e?.plan&&transitions[row.state])?.state||'running'
-  const targets=Object.entries(transitions[from])
-  const y=targets.length*41-25
-  height=targets.length*82+15
-  svg+=rect(90,y,230,from,'출발 상태',true)
-  targets.forEach(([dest,label],i)=>{
-   svg+=arrow(320,y+32,697,42+i*82,dest===e?.state)
-   svg+=rect(700,10+i*82,245,dest,label,dest===e?.state)
-  })
-  hint='허용 전이 '+targets.length+'개'
-  note='출발 상태 '+from+' · 선택한 이벤트 '+(e?.kind||'—')+' · 종료된 계획은 같은 실행 ID로 재시작할 수 없습니다.'
  }else{
   const names=['ROS 2','계획 실행기','Skill Runtime','SQLite']
   const start=Math.max(0,index-8)
@@ -464,12 +556,6 @@ function diagram(e,manager){
  }
  $('diagram').innerHTML='<svg viewBox="0 0 1060 '+height+'" aria-label="'+tabs[tab]+'">'+svg+'</svg>'
  $('hint').textContent=hint
- if(tab===3){
-  $('hint').innerHTML=Object.keys(transitions).map(s=>'<button data-from="'+s+'">'+s+'</button>').join(' ')
-  $('hint').onclick=click=>{
-   if(click.target.dataset.from){source=click.target.dataset.from;render()}
-  }
- }
  $('explain').textContent=note
 }
 $('diagram').onclick=e=>{
@@ -497,19 +583,29 @@ function render(){
  $('live').textContent=mode==='replay'?'실시간 복귀':'실시간'
  $('warning').textContent=live?(connected?(sample.fault||''):'최신 ROS 상태를 확인할 수 없습니다. 마지막 기록을 표시합니다.'):''
  const revision=state?.list_revision
- const metrics=[['관리자',manager],[revision==null?'Plan ID':'Plan ID · Rev '+revision,planId],['계획 상태',stateName],['현재 스킬',state?.step],['완료 단계',(state?.completed||0)+' / '+(state?.total||0)]]
+ const metrics=[['관리자',manager],[revision==null?'Plan ID':'Plan ID · Rev '+revision,planId],['계획 상태',stateName],['현재 스킬',state?.child_step||state?.step],['완료 단계',(state?.completed||0)+' / '+(state?.total||0)]]
  $('metrics').innerHTML=metrics.map(([name,val])=>'<div class="metric"><small>'+name+'</small><b title="'+esc(val)+'">'+esc(val)+'</b></div>').join('')+'<div class="metric"><small>총 경과 시간</small><b id="elapsed"></b></div>'
  document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',+b.dataset.tab===tab))
  execution(plan,state,connected?sample.timestamp:playTime??e?.t)
- const measurement=plan?.step_results?.[state?.step_index]
- $('detail').textContent=state?.error||(measurement&&state.completed>state.step_index?'측정값 '+JSON.stringify(measurement):'')
+ const runtime=connected?sample.runtime:null
+ const phase={starting:'시작 중',warming_up:'워밍업',planning:'계산 중',ready:'준비 완료',failed:'장애',draining:'취소한 계산 종료 대기'}
+ const worker=runtime?.planner_state
+ $('runtime').textContent=[
+  worker?'cuRobo '+(phase[worker]||worker):'',
+  runtime?.kind?runtime.kind+' 대기 '+seconds(runtime.elapsed_sec):'',
+  runtime?.planner_error
+ ].filter(Boolean).join(' · ')
+ const measurement=state?.child_index==null?plan?.step_results?.[state?.step_index]:plan?.child_results?.[state.step_index]?.[state.child_index]
+ $('detail').textContent=state?.error||(measurement&&(state.completed>state.step_index||e?.kind==='skill_child_succeeded')?'측정값 '+JSON.stringify(measurement):'')
  $('player').hidden=!events.length
  $('seek').max=Math.max(0,events.length-1);$('seek').value=index
  $('back').disabled=index<=0;$('next').disabled=index>=events.length-1
  $('focus').textContent=e?clock(e.t)+' · '+e.plan+' / '+e.kind+'  '+describe(e):''
  $('plans').innerHTML=plans.map((p,i)=>'<tr data-p="'+i+'"><td><button>'+esc(p.plan_id)+'</button></td><td>'+esc(p.list_revision)+'</td><td>'+esc(p.state)+'</td><td>'+p.completed+' / '+p.total+'</td><td>'+esc(p.error||'—')+'</td></tr>').join('')
  $('export').disabled=!plans.length
- diagram(e,manager);logRows()
+ diagram(e,manager)
+ if(tab===3)showState(planId,state,manager,runtime,connected)
+ logRows()
  if(live)scroll.scrollTop=oldTop
  else if(timer!==null){
   const row=$('events').querySelector('.selected')

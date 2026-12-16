@@ -107,3 +107,25 @@ with TemporaryDirectory() as folder:
     assert monitor.intervals(episode) == [(10, 13)]
     assert not monitor.intervals("another")
 print("Dashboard journal, rollback, replay, legacy snapshots and heartbeat gaps passed.")
+
+with TemporaryDirectory() as folder:
+    live = Host(Path(folder))
+    live.routines = lambda: {name: live.align for name in
+                             ("grasp/right/cola", "align_pick/right/cola", "pick/right/cola")}
+    controller = manager(live)
+    assert submit_gui_steps(controller, "grasp", ["grasp/right/cola"])[0]
+    next(live.script[0])
+    path = live.run_dir / "plans.sqlite3"
+    first = read_history(path, controller.episode)
+    expanded, started = first["events"][-2:]
+    assert expanded["kind"] == "skill_expanded"
+    assert expanded["children"] == ["align_pick/right/cola", "pick/right/cola"]
+    assert started["parent_skill_id"] == expanded["skill_id"]
+    assert first["plans"][0]["child_step"] == expanded["children"][0]
+    list(live.script.pop())
+    more = read_history(path, controller.episode, started["id"])
+    assert [(e["kind"], e["child_index"]) for e in more["events"] if e["kind"].startswith("skill_child_")] == [
+        ("skill_child_succeeded", 0), ("skill_child_started", 1), ("skill_child_succeeded", 1)]
+    assert more["plans"][0]["state"] == "succeeded" and more["plans"][0]["completed"] == 1
+    controller.db.close()
+print("Composite expansion and incremental child history passed.")

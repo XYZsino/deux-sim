@@ -115,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             data = (ROOT / "docs/behavior-dashboard.html").read_bytes()
             mime = "text/html"
+        elif url.path == "/behavior-states.js":
+            data = (ROOT / "docs/behavior-states.js").read_bytes()
+            mime = "text/javascript"
         elif url.path == "/api/live":
             data = json.dumps(self.server.monitor.snapshot()).encode()
             mime = "application/json"

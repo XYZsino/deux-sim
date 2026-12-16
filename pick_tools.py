@@ -53,7 +53,9 @@ def catalog():
     return bank
 
 
-def install(bank, origin, height, contacts, objects, demo_y_offsets=None):
+def install(bank, origin, height, contacts, objects, demo_y_offsets=None, *, shelf_center_y=None):
+    if shelf_center_y is None:
+        shelf_center_y = origin[1]
     ready = {}
 
     def execute(side, kind, align, sim, session, stopping=None):
@@ -86,8 +88,9 @@ def install(bank, origin, height, contacts, objects, demo_y_offsets=None):
                 candidates = []
                 for name in objects:
                     if name.split("_")[0] != kind: continue
-                    x,y,z = d.body(name).xpos-origin
-                    if .48 < x < .81 and abs(y)<1 and abs(z-height)<.02:
+                    pos = d.body(name).xpos
+                    x, _, z = pos - origin
+                    if .44 < x < .81 and abs(pos[1] - shelf_center_y) < 1 and abs(z-height) < .02:
                         candidates.append(name)
                 if not candidates:
                     raise RuntimeError("No matching object on the pickup shelf.")

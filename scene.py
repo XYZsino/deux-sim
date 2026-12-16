@@ -58,15 +58,19 @@ can_slots = [i for i in display_template["items"] if i["kind"] == "cola"]
 # Episode IDs encode column then row. Fill a row before opening the next.
 can_slots.sort(key=lambda item: tuple(reversed(item["id"].split("_")[1:])))
 display_slots = {"gopizza": pizza_slots, "cola": can_slots}
+default_order = "DEUX_ORDER_FILE" not in os.environ and "DEUX_ORDER_SEED" not in os.environ
+display_counts = order["counts"] if default_order else None
 if "DEUX_DISPLAY_COUNTS" in os.environ:
     display_counts = json.loads(os.environ["DEUX_DISPLAY_COUNTS"])
+if display_counts is not None:
     stock = pizza_slots[:display_counts.get("gopizza", 0)]
     pizza_rows = (len(stock) + 2) // 3
     for i, item in enumerate(can_slots[:display_counts.get("cola", 0)]):
         # Match the nominal 18 cm lateral spacing of the GR00T can shelf.
         y = -8.70 - .22 * pizza_rows - .18 * (i // 3)
-        stock.append({**item, "pose": [display_columns[i % 3], y, *item["pose"][2:]]})
-    order = {**display_template, "items": stock,
+        name = "cola" if i == 0 else f"cola_{i + 1}"
+        stock.append({**item, "id": name, "pose": [display_columns[i % 3], y, *item["pose"][2:]]})
+    order = {**order, "items": stock,
              "counts": {k: min(order["counts"].get(k, 0), n) for k, n in display_counts.items()}}
 
 robot = mobile_robot(robot, ROOT/"run"/"mobile_deux.urdf", start_x=order.get("start_base_x", -.12))
@@ -158,7 +162,7 @@ for item in order["items"]:
         continue
     raise ValueError(item["kind"])
 # The three-column display spans y=-10.56 to -8.70, north of the original layout.
-shelf_center_y = -9.60 if "DEUX_DISPLAY_COUNTS" in os.environ else -10.055
+shelf_center_y = -9.60 if display_counts is not None else -10.055
 scene.add(rss.CameraSpec(name="shelf_overhead", eye=(5.68, shelf_center_y, 2.50),
                          look_at=(5.68, shelf_center_y, 1.11), up=(0, 1, 0),
                          width=1100, height=800, fov_y=82))
@@ -248,12 +252,12 @@ def revised_pick(folder):
     return play
 
 routines = {str(f.parent.relative_to(ROOT/"layouts")): revised_pick(f.parent)
-            for f in sorted((ROOT/"layouts").glob("*/*/meta.json")) if not any(k in os.environ for k in ("DEUX_ORDER_SEED", "DEUX_DISPLAY_COUNTS", "DEUX_ORDER_FILE"))}
+            for f in sorted((ROOT/"layouts").glob("*/*/meta.json")) if default_order and "DEUX_DISPLAY_COUNTS" not in os.environ}
 
 import pick_tools, place_tools
 from ros2.tool_catalog import TOOLS as routine_tools, bind_tools
 demo_y_offsets = {i["id"]: i["demo_y_offset"] for i in order["items"] if "demo_y_offset" in i}
-routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts, kinds, demo_y_offsets),
+routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts, kinds, demo_y_offsets, shelf_center_y=shelf_center_y),
                            place_tools.install(origin, route, tray, hand_contacts, kinds)))
 
 from delivery import deliver_order, delivery_plan
@@ -303,7 +307,10 @@ def refresh_live_panel(session):
             finally:
                 renderer.close()
         panel.float(x=12, y=12, width=250, height=365)
-        session.aim_camera((4.72, -10.48, 2.12), (5.65, -10.38, 1.11))
+        view_y = -10.38
+        if display_counts is not None:
+            view_y = np.mean([item["pose"][1] for item in order["items"]]) if kinds else shelf_center_y
+        session.aim_camera((4.72, view_y - .10, 2.12), (5.65, view_y, 1.11))
     pending = widgets.pop("pending_stock", None)
     if pending is not None:
         os.environ["DEUX_DISPLAY_COUNTS"] = json.dumps(pending)

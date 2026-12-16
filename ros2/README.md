@@ -222,6 +222,11 @@ PYTHONPATH=ros2 python3 -S tests/check_deux_execution.py
 
 `check_manager_ros.py`는 기본 장면에서 로컬 59194 포트에 응답자가 없는 조건으로 VLA 대기 중 교체와 기한 초과도 확인한다. `check_behavior_ros.py`는 내비게이션·그리퍼·카페 도구, `check_async_ros.py`는 GPU 계획 교체를 검사한다. 후자의 두 검사는 각각 새 에피소드에서 실행한다.
 
+기본 진열 전체 배달은 초기화한 전용 시뮬레이터에서 저장소 루트의
+`PYTHONPATH=. .venv/bin/python tests/check_gui_delivery.py run`으로 검증한다.
+마지막 인자는 해당 시뮬레이터의 실행 폴더다. GUI Run 경로로 실제 시뮬레이션 동작을 시작하고
+트레이의 고피자 2개와 콜라 2개, SQLite의 하위 단계 29개를 검사한다.
+
 ### Behavior Manager와 목록 동기화
 
 브리지를 다시 빌드한 뒤 `/deux_sim/behavior_status`의 JSON에서 현재 `episode_id`와

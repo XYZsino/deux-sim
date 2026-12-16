@@ -90,7 +90,7 @@ def transport(motion, side, target, context, prior):
         yield from drive_to(motion, origin, costmap, np.r_[xy, dock_yaw], check=require_hold,
                             seconds_per_meter=travel_time_per_meter, turn_seconds=2.8 if carrying_box else 5.)
 
-    if carrying_box and sum(k == "gopizza" for k in kinds.values()) > len(prior) + 1:
+    if carrying_box and len(kinds) > len(prior) + 1:
         # Clear adjacent stock with the box level before the chassis pivots.
         departure = motion.measured(axes[:3])
         departure[:2] += origin - .14 * np.array([np.cos(departure[2]), np.sin(departure[2])])

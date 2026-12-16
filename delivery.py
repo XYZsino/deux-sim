@@ -64,10 +64,9 @@ def delivery_session(sim, session, *, context):
                           and .44 < positions[track][0] - context["origin"][0] < .81]
             if not candidates:
                 raise RuntimeError(f"No {kind} detected on the pickup shelf")
-            if kind == "gopizza":
-                # Approach an exposed front corner with space on the finger side.
-                front = min(positions[t][0] for t in candidates)
-                candidates = [t for t in candidates if positions[t][0] < front + .025]
+            # Pick from the exposed edge so the wrist does not sweep through the front row.
+            front = min(positions[t][0] for t in candidates)
+            candidates = [t for t in candidates if positions[t][0] < front + .025]
             track = min(candidates, key=lambda t: np.linalg.norm(positions[t] - wrist))
             print(f"Picking up visual track {track} with {side} hand", flush=True)
             actions = pickup_actions(sim, session, side, track, context, kind=kind, position=positions[track])

@@ -2,6 +2,9 @@
 import json
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
 
 from cafe_order import sample_order
 
@@ -40,6 +43,7 @@ model = mujoco.MjModel.from_xml_string("""<mujoco><worldbody>
     <geom name="table" type="plane" size="1 1 .01"/>
     <body name="gopizza" pos="0 0 .04"><freejoint/><geom type="box" size=".04 .04 .02"/></body>
     <body name="gopizza_2" pos="0 0 .08"><freejoint/><geom type="box" size=".04 .04 .02"/></body>
+    <body name="deux_left_arm_hand" pos=".68 0 1"/>
     <body name="cola" pos=".3 0 .04"><freejoint/><geom type="cylinder" size=".02 .04"/></body>
 </worldbody></mujoco>""")
 data = mujoco.MjData(model)
@@ -65,6 +69,13 @@ context["counts"]["cola"] = 1
 steps = delivery_plan(sim, None, context=context)
 phases = ["detect", "navigate", "align", "pick", "transport", "place", "verify"]
 assert list(steps) == [f"{phase}/left/cola/1" for phase in phases] + ["verify_order"]
+# The nearest can to the wrist can be behind another one in the same row.
+positions = {"cola": np.array([.66, 0., 1.]), "cola_2": np.array([.54, 0., 1.])}
+with patch("shelf_perception.ShelfTracker.observe", return_value=positions), patch("primitive_pick.pickup_actions") as pick:
+    actions = delivery_plan(sim, None, context=context)
+    list(actions["detect/left/cola/1"](sim, None))
+    assert pick.call_args.args[3] == "cola_2"
+
 context["hand_contacts"] = lambda _: {"left": ["gopizza_2"], "right": []}
 assert list(delivery_plan(sim, None, context=context))[:7] == [
     f"{phase}/left/gopizza/2" for phase in phases]

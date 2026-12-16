@@ -31,7 +31,7 @@ def tray_items(sim, kinds, tray, hand_contacts):
     return supported
 
 
-def delivery_plan(sim, session, *, context):
+def delivery_session(sim, session, *, context):
     from functools import partial
     from motion_primitives import Motion
     from primitive_pick import pickup_actions
@@ -47,20 +47,13 @@ def delivery_plan(sim, session, *, context):
         mujoco.mj_forward(solver.mj_model, data)
     completed = tray_items(sim, kinds, tray, hand_contacts)
     counts = context["counts"]
-    stock = Counter(kinds.values())
-    if any(k not in ("gopizza", "cola") or type(n) is not int or not 0 <= n <= min(4, stock[k])
-           for k, n in counts.items()):
-        raise ValueError(f"Invalid order {counts} for shelf stock {dict(stock)}")
     def on_tray(names):
         return Counter(kinds[n] for n in names)
-    if on_tray(completed) - Counter(counts):
-        raise RuntimeError("Tray already contains excess items")
+
+    snapshot = dict(counts=dict(counts), stock=Counter(kinds.values()), present=on_tray(completed))
     tracker = ShelfTracker()
     shelf_z = context["origin"][2] + context["height"]
-    one_can_beside_stack = counts.get("cola") == 1 and sum(counts.values()) >= 3
-    steps = {}
-
-    def add_item(kind, number, side):
+    def item_actions(kind, side):
         actions = track = target = prior = None
 
         def detect():
@@ -123,15 +116,8 @@ def delivery_plan(sim, session, *, context):
             completed = now
             return {"supported": sorted(now)}
 
-        for name, action in (("detect", detect), ("navigate", navigate), ("align", align),
-                             ("pick", pick), ("transport", carry), ("place", place), ("verify", verify)):
-            steps[f"{name}/{side}/{kind}/{number}"] = partial(run_action, action)
-
-    present = on_tray(completed)
-    for kind in ("gopizza", "cola"):
-        for index in range(present[kind], counts.get(kind, 0)):
-            side = "left" if kind == "gopizza" or one_can_beside_stack or index % 2 else "right"
-            add_item(kind, index + 1, side)
+        return dict(detect=detect, navigate=navigate, align=align, pick=pick,
+                    transport=carry, place=place, verify=verify)
 
     def verify_order():
         interval = solver.update_data_interval
@@ -159,8 +145,25 @@ def delivery_plan(sim, session, *, context):
         print(f"Delivered {len(completed)} items: {sorted(completed)}")
         return {"delivered": sorted(completed)}
 
-    steps["verify_order"] = partial(run_action, verify_order)
-    return steps
+    items = {}
+
+    def action(step):
+        if step == "verify_order":
+            return partial(run_action, verify_order)
+        phase, side, kind, number = step.split("/")
+        key = (side, kind, number)
+        if key not in items:
+            items[key] = item_actions(kind, side)
+        return partial(run_action, items[key][phase])
+
+    return snapshot, action
+
+
+def delivery_plan(sim, session, *, context):
+    """Direct ctl play uses the same policy without a ROS client."""
+    from ros2.composites import delivery_steps
+    snapshot, action = delivery_session(sim, session, context=context)
+    return {step: action(step) for step in delivery_steps(**snapshot)}
 
 
 def deliver_order(sim, session, *, context):

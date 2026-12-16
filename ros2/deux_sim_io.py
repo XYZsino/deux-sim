@@ -304,6 +304,9 @@ def exchange(live, commands, cameras, buffer, goal=None, manager=None):
     if adapter.delivery and manager and (manager.get("plan_id") != adapter.delivery[0]
                                          or manager["state"] not in ("running", "preempting")):
         adapter.delivery = None
+    panel = getattr(getattr(live, "session", None), "host_widgets", {}).get("task_panel")
+    if panel:
+        sample["revision_request"] = panel.take(manager, adapter.session)
     gui = getattr(live, "remote_gui", None)
     if gui:
         if not manager or gui["episode"] != manager.get("episode") or gui["session"] != adapter.session:

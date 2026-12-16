@@ -14,7 +14,22 @@ uv pip install -r requirements.txt
 
 브라우저에서 http://localhost:8922 를 연다. 기존 RoboSimStudio 환경을 사용할 때는 해당 인터프리터를 PYTHON으로 지정할 수 있다. GUI는 기본으로 tiled 렌더러를 사용한다. 종료 명령은 `./ctl quit`이다.
 
+GUI의 Run 버튼을 사용하려면 두 번째 터미널에서 `./ros2/start`를 실행한다. Docker에서 ROS 2 브리지와 독립 Behavior Manager가 함께 시작된다. Manager에 연결되지 않으면 GUI는 실행 요청을 거절한다. [계획 실행과 복구](ros2/README.md#독립-behavior-manager와-ros-2-액션-클라이언트)를 참고한다.
+
+## GUI에서 실행 중 계획 교체
+
+오른쪽 **Live → Task Manager Simulator**를 열면 Manager 상태와 현재 revision, 다음 revision, 실행 중인 Skill이 표시된다.
+
+1. **Skill**에서 `align_pick/right/cola`를 선택하고 **+ Add Skill**을 누른다. **New Plan**은 한 줄에 한 단계이며 직접 수정할 수 있다.
+2. **Submit New Revision**을 누른다. 처음 제출하면 revision이 -1에서 0으로 올라간다.
+3. 정렬이 끝나기 전에 **New Plan** 내용을 `align_pick/left/gopizza`로 바꾸고 다시 제출한다. 기존 Run 버튼으로 실행한 계획도 이 패널에서 교체할 수 있다.
+4. 중단하려면 **Clear and Stop**을 누른다. 전송 전 실행 요청보다 정지가 우선한다. 이미 전송한 실행 요청이 있으면 응답 또는 3초 기한을 기다린 뒤 같은 세션·에피소드의 최신 revision으로 정지를 요청한다. 연결이 끊겼거나 응답이 미확인 상태라면 관제 웹에서 실제 종료 여부를 확인한다. 편집 중인 목록은 그대로 남는다. 이 명령은 Manager가 소유한 계획만 중단한다.
+
+패널은 브리지를 통해 `/deux_sim/sync_skill_list`를 비동기로 호출한다. 접수 여부는 **요청 결과**에서, 실제 종료와 교체 이력은 [관제 웹](http://localhost:8930/)에서 확인한다. **New Plan**에는 [지원하는 JSON 단계](ros2/README.md#behavior-manager와-목록-동기화)도 한 줄씩 넣을 수 있다. 관제 웹의 **계획 실행 내역**에서 `deliver_order`를 펼치면 품목별 하위 단계와 최종 주문 검증이 보인다. `grasp`를 펼치면 정렬과 집기가 보인다. 실행 중인 단계와 실패한 단계는 자동으로 펼쳐진다.
+
 ## 조작
+
+기본 장면은 **진열 설정**과 같은 3열 배치 규칙으로 고피자 2개와 콜라 2개를 놓는다. 진열 수량을 바꿔도 로봇 시작 위치와 트레이 설정은 주문 파일을 따르며 콜라 이름은 `cola`, `cola_2`, `cola_3` 순서로 유지된다. 이전 고정 좌표가 필요하면 `DEUX_ORDER_FILE=order.json`을 지정해 시작한다.
 
 1. Run Align에서 손과 물체에 맞는 지시문을 선택한다. 예를 들어 `Align: Pick up the coke with your right hand.`는 오른손에서 가장 가까운 콜라에 정렬한다.
 2. 같은 손과 물체의 Pick을 실행한다. 성공하면 파지를 유지한다.
@@ -28,8 +43,6 @@ uv pip install -r requirements.txt
 ./ctl play align_place/right/cola --wait
 ./ctl play place/right/cola --wait
 ```
-
-기본 장면은 **진열 설정**과 같은 3열 배치 규칙으로 고피자 2개와 콜라 2개를 놓는다. 진열 수량을 바꿔도 로봇 시작 위치와 트레이 설정은 주문 파일을 따르며 콜라 이름은 `cola`, `cola_2`, `cola_3` 순서로 유지된다. 이전 고정 좌표가 필요하면 `DEUX_ORDER_FILE=order.json`을 지정해 시작한다.
 
 다시 시도할 때는 `./ctl reset`으로 초기 배치를 복원한다. 외부 에이전트는 ROS 2로 같은 도구를 호출하거나 여러 단계를 계획으로 제출할 수 있다. [레벨별 도구 안내](ros2/README.md#레벨별-도구-안내) · [ROS 2 실행 및 서비스 예시](ros2/README.md#실행)
 

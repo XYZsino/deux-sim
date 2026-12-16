@@ -26,7 +26,7 @@ from deux_hand_msgs.msg import HandCtlMessage
 from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
-from deux_sim_msgs.srv import Tool
+from deux_sim_msgs.srv import Tool, SyncSkillList
 from deux_sim_msgs.srv import CloseGripper, ExecuteTrajectory, LocalizeObject, MoveToPose, PlanMotion, SolveIK
 from deux_sim_msgs.srv import GetCctv
 from deux_sim_msgs.srv import ObserveShelf, NavigateTo, MoveWrist, SetGripper, MoveJoints
@@ -54,6 +54,8 @@ class LiveNode(Node):
         self.last_sample = time.monotonic()
         self.tool_slot = Lock()
         self.arm_action = ArmAction(self)
+        self.sync_client = self.create_client(SyncSkillList, "/deux_sim/sync_skill_list")
+        self.revision_call = None
         self.robot_status = self.create_publisher(String, "/state/status", durable)
         self.teleop = None
         self.create_timer(.5, self.publish_mode)
@@ -217,7 +219,7 @@ class LiveNode(Node):
         commands = list(self.pending.values())
         self.pending.clear()
         goal = self.arm_action.command()
-        manager = self.arm_action.manager
+        manager = self.manager_status()
         pending = self.pending_tool
         serial = pending[1] if pending else None
         code=(f'import sys,json,os; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
@@ -234,6 +236,8 @@ class LiveNode(Node):
                     elif s["tool_result"]:
                         future.set_result(s["tool_result"])
             self.publish_sample(s,cams)
+            if s.get("revision_request"):
+                self.submit_revision(s["revision_request"])
         except Exception as exc:
             if goal:
                 self.arm_action.update(dict(error="Bridge unavailable", code=-1), None)
@@ -242,6 +246,36 @@ class LiveNode(Node):
             if time.monotonic()-self.last_warning>3:
                 self.get_logger().warning(str(exc))
                 self.last_warning=time.monotonic()
+
+    def manager_status(self):
+        manager = self.arm_action.manager
+        if self.revision_call:
+            plan_id, future, started = self.revision_call
+            if time.monotonic() - started > 3:
+                if future and not future.done():
+                    self.sync_client.remove_pending_request(future)
+                self.revision_call = None
+            elif manager and (future is None or future.done()):
+                accepted = False
+                message = "Manager 연결 실패"
+                if future is not None:
+                    try:
+                        response = future.result()
+                        accepted = response.accepted
+                        message = ("접수" if accepted else "거절") + " · " + response.message
+                    except Exception as exc:
+                        message = str(exc)
+                manager = dict(manager, reply=dict(plan_id=plan_id, message=message, accepted=accepted))
+        return manager
+
+    def submit_revision(self, request):
+        future = None
+        if self.sync_client.service_is_ready():
+            try:
+                future = self.sync_client.call_async(SyncSkillList.Request(**request))
+            except Exception as exc:
+                self.get_logger().warning(str(exc))
+        self.revision_call = request["plan_id"], future, time.monotonic()
 
     def publish_sample(self,s,cams):
         self.last_sample = time.monotonic()

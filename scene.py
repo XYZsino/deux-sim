@@ -283,6 +283,11 @@ def refresh_live_panel(session):
 
     sim = session.host.sim
     widgets = session.host_widgets
+    if "task_panel" not in widgets:
+        from ros2.task_panel import TaskPanel
+        with session.host_folder:
+            widgets["task_panel"] = TaskPanel(session.server.gui, routine_tools)
+    widgets["task_panel"].refresh(getattr(session.host, "remote_manager", None))
     if "apply_stock" not in widgets:
         gui = session.server.gui
         panel = gui.add_panel()

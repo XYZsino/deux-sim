@@ -6,6 +6,7 @@ import json
 import math
 import time
 
+from composites import delivery_steps
 from tool_catalog import TOOLS
 
 
@@ -72,8 +73,9 @@ def async_request(live, kind, timeout, stopping):
 
     owner = _owner(live)
     token = uuid4().hex
-    deadline = time.monotonic() + timeout
-    live.async_request = dict(request_id=token, kind=kind, started=time.monotonic())
+    started = time.monotonic()
+    deadline = started + timeout
+    live.async_request = dict(request_id=token, kind=kind, started=started)
 
     def check():
         if (not live.async_request or live.async_request["request_id"] != token
@@ -86,6 +88,9 @@ def async_request(live, kind, timeout, stopping):
         check()
         yield token, deadline, check
     finally:
+        if owner[0] is not None and owner == _owner(live):
+            event = "policy_request" if kind.startswith("groot_") else "motion_planning"
+            live.skill_durations.append((event, (time.monotonic() - started) * 1000))
         if live.async_request and live.async_request["request_id"] == token:
             live.async_request = None
 
@@ -158,11 +163,13 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
     return Skill(name, args)
 
 
-def execute(routine, timeout=0):
+def execute(routine, timeout=0, live=None):
     """Forward yields and the final measured result, closing on timeout or cancellation."""
     if not timeout:
         return (yield from routine)
     deadline = time.monotonic() + timeout
+    if live is not None:
+        live.skill_deadline = deadline
     try:
         while time.monotonic() < deadline:
             try:
@@ -174,4 +181,48 @@ def execute(routine, timeout=0):
             yield value
         raise TimeoutError("Skill timeout.")
     finally:
+        if live is not None:
+            del live.skill_deadline
         routine.close()
+
+
+class Handoff(Exception):
+    """The current goal stopped at a tool checkpoint."""
+
+
+def execute_step(controller, plan, start):
+    name, timeout = plan["step"], plan["skill_timeout_sec"]
+
+    def stopping():
+        return controller.pending_plan is not None
+
+    if name == "deliver_order":
+        snapshot = yield from execute(controller.execution.delivery_step("snapshot"), timeout, controller)
+        if not isinstance(snapshot, dict) or set(snapshot) != {"counts", "stock", "present"}:
+            raise ValueError("Missing delivery snapshot")
+        names = delivery_steps(**snapshot)
+    elif name.startswith("grasp/"):
+        target = name.split("/", 1)[1]
+        names = ["align_pick/" + target, "pick/" + target]
+        jobs = controller.execution.prepare(names, revision=plan["list_revision"], gui=False)
+    else:
+        return (yield from execute(start(stopping), timeout, controller))
+
+    key = str(plan["step_index"])
+    plan.setdefault("children", {})[key] = names
+    plan["child_completed"] = 0
+    controller.save(plan, event="skill_expanded")
+    for i, child in enumerate(names):
+        if stopping():
+            raise Handoff()
+        plan.update(child_index=i, child_step=child)
+        controller.save(plan, event="skill_child_started")
+        routine = controller.execution.delivery_step(child) if name == "deliver_order" else jobs[i][1](stopping)
+        result = yield from execute(routine, timeout, controller)
+        if result is not None:
+            plan.setdefault("child_results", {}).setdefault(key, {})[str(i)] = result
+        del plan["child_index"], plan["child_step"]
+        plan["child_completed"] = i + 1
+        controller.save(plan, event="skill_child_succeeded")
+    del plan["child_completed"]
+    return result

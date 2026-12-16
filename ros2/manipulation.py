@@ -1,6 +1,5 @@
 """Camera observations and single-arm primitives executed on the simulator thread."""
 import os
-import time
 
 import mujoco
 import numpy as np
@@ -226,7 +225,6 @@ PRIMITIVES = ("navigate_to", "move_wrist", "move_joints", "set_gripper")
 
 
 def _planned_motion(live, action, side, target, stopping):
-    from behavior_manager import record_duration
     from curobo_planner import snapshot
     from planner_worker import PlannerWorker
     from skill_runtime import async_request
@@ -236,32 +234,28 @@ def _planned_motion(live, action, side, target, stopping):
     if getattr(live, "planner_worker", None) is None:
         live.planner_worker = PlannerWorker()
     worker = live.planner_worker
-    started = time.perf_counter()
     with async_request(live, action, 300, stopping) as (token, deadline, check):
-        try:
-            initial = snapshot(live, side)
-            key = (live.generation, side, len(initial[2]), initial[6])
-            yield from worker.request(token, key, side, names, initial, None, deadline, check)
-            # Warm-up may take seconds. Capture the actual start state only after readiness.
-            state = snapshot(live, side)
-            payload = tuple(held_objects(live, side))
-            if len(state[2]) != len(initial[2]):
-                raise RuntimeError("Payload changed during warm-up")
-            origin, base = _base(live.sim)
-            goal = ((origin + base.apply(pos), base * rot), action == "solve_ik")
-            check()
-            result = yield from worker.request(token, key, side, names, state, goal, deadline, check)
-            check()
-            if tuple(held_objects(live, side)) != payload:
-                raise RuntimeError("Grasp changed during planning")
-            if action == "solve_ik":
-                return result
-            if action == "plan_motion":
-                _check_path(live, side, np.array([p["positions"] for p in result["points"]]))
-                return dict(trajectory=result)
-            routine = _trajectory(live, side, result, target)
-        finally:
-            record_duration(live, "motion_planning", started)
+        initial = snapshot(live, side)
+        key = (live.generation, side, len(initial[2]), initial[6])
+        yield from worker.request(token, key, side, names, initial, None, deadline, check)
+        # Warm-up may take seconds. Capture the actual start state only after readiness.
+        state = snapshot(live, side)
+        payload = tuple(held_objects(live, side))
+        if len(state[2]) != len(initial[2]):
+            raise RuntimeError("Payload changed during warm-up")
+        origin, base = _base(live.sim)
+        goal = ((origin + base.apply(pos), base * rot), action == "solve_ik")
+        check()
+        result = yield from worker.request(token, key, side, names, state, goal, deadline, check)
+        check()
+        if tuple(held_objects(live, side)) != payload:
+            raise RuntimeError("Grasp changed during planning")
+        if action == "solve_ik":
+            return result
+        if action == "plan_motion":
+            _check_path(live, side, np.array([p["positions"] for p in result["points"]]))
+            return dict(trajectory=result)
+        routine = _trajectory(live, side, result, target)
         check()
     return (yield from routine)
 

@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import os
 import time
+from uuid import uuid4
 from camera_models import rgb_render_spec, sensor_rgb, wrist_lens
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -22,11 +23,11 @@ class Adapter:
         self.v = sim.model.joint_qd_start.numpy()[slots]
         self.limits = m.jnt_range[joints]
         self.rigs = {}
+        self.delivery = None
         self.reset = live.resets
         self.last_seen = time.monotonic()
         self.clear()
         sim.last_pre_step_hooks.append(self.drive)
-        live.clear_ros_control = self.clear
 
     def clear(self):
         self.aligned_targets = None
@@ -94,6 +95,141 @@ class Adapter:
         else:
             raise ValueError("Unsupported command")
 
+    def follow(self, cmd):
+        if cmd is None:
+            return None
+        live = self.live
+        if cmd["session"] != self.session:
+            return dict(error="Controller session changed or stopped", code=-1)
+        serial = cmd["serial"]
+        if serial is None:
+            if cmd["abort"] or time.monotonic() - cmd["queued"] > 2:
+                return dict(error=cmd["abort"] or "Expired goal", code=-1)
+            if cmd["cancel"]:
+                return dict(cancelled=True)
+            if live.script or live.run_budget or self.arm is not None or self.lift or self.velocity is not None:
+                return dict(error="Controller busy. Release existing control first.", code=-1)
+            if "step" in cmd:
+                routine, name = self._skill(cmd), "RunSimSkill"
+            else:
+                try:
+                    self.command("arm", cmd["trajectory"])
+                except ValueError as exc:
+                    return dict(error=str(exc), code=-1)
+                trajectory, self.arm = self.arm, None
+                names, times, points = cmd["trajectory"]
+                if len(names) == 7 and len(points) > 1 and times[0] == 0:
+                    from manipulation import _check_path
+                    from skill_runtime import arm_names
+                    for side in ("left", "right"):
+                        if names == arm_names(side):
+                            if np.max(abs(self.sim.state.joint_q.numpy()[self.q[trajectory[0]]] - points[0])) > .05:
+                                return dict(error="Stale trajectory start", code=-1)
+                            try:
+                                _check_path(live, side, np.asarray(points))
+                            except ValueError as exc:
+                                return dict(error=str(exc), code=-1)
+                routine, name = self._follow(trajectory, cmd), "FollowJointTrajectory"
+            self.feedback = {}
+            self.durations = []
+            self.handoff = cmd.get("handoff", False)
+            self.cancel = False
+            self.abort = ""
+            self.renewed = time.monotonic()
+            self.serial = live.start_script(routine, name=name, drives_page=True)
+        else:
+            if serial != getattr(self, "serial", None):
+                return dict(error="Goal no longer owned", code=-1)
+            ended = live.ended.get(serial)
+            if ended:
+                if ended["how"] == "finished":
+                    return dict(ended["result"], durations=self.durations)
+                return dict(error=ended.get("error") or ended["how"], code=-1, durations=self.durations)
+            if not live.script or live.script_meta[id(live.script[0])]["serial"] != serial:
+                return dict(error="Goal interrupted", code=-1)
+            self.handoff = cmd.get("handoff", False)
+            self.cancel |= cmd["cancel"]
+            self.abort = self.abort or cmd["abort"]
+            now = time.monotonic()
+            if now - self.renewed <= 2:
+                self.renewed = now
+        return dict(serial=self.serial, **self.feedback)
+
+    def _skill(self, cmd):
+        from handoff import ToolStopped
+        from skill_runtime import bind
+
+        live = self.live
+        step = cmd["step"]
+        if step == "delivery/snapshot":
+            from delivery import delivery_session
+            snapshot, action = delivery_session(live.sim, live.session, context=live.ns["delivery_context"])
+            self.delivery = (cmd["plan_id"], self.session, action)
+            return dict(value=snapshot)
+        if step.startswith("delivery/"):
+            if not self.delivery or self.delivery[:2] != (cmd["plan_id"], self.session):
+                raise RuntimeError("Stale delivery context")
+            action = self.delivery[2](step.removeprefix("delivery/"))
+            routine = action(live.sim, live.session)
+        else:
+            routines = live.routines()
+            gui = getattr(live, "remote_gui", None)
+            local = gui is not None and gui["plan_id"] == cmd["plan_id"]
+            skill = bind(step, routines, gui=local)
+            routine = skill.run(live, routines, lambda: self.handoff or self.cancel or bool(self.abort))
+        live.skill_durations = self.durations
+        live.remote_skill = self.serial
+        try:
+            while True:
+                if self.cancel:
+                    return dict(cancelled=True)
+                if self.abort or time.monotonic() - self.renewed > 2:
+                    return dict(error=self.abort or "Lost bridge", code=-1)
+                try:
+                    value = next(routine)
+                except StopIteration as done:
+                    return dict(value=done.value)
+                except ToolStopped:
+                    if not self.handoff:
+                        raise
+                    return dict(handoff=True)
+                request = getattr(live, "async_request", None)
+                self.feedback = dict(runtime={"operation": request["kind"]} if request else {})
+                yield value
+        finally:
+            try:
+                routine.close()
+            finally:
+                live.remote_skill = None
+                del live.skill_durations
+
+    def _follow(self, trajectory, cmd):
+        from motion_primitives import Motion
+
+        ids, times, points, start = trajectory
+        sim = self.sim
+        with Motion(sim, self.live.session, "right") as motion:
+            while True:
+                elapsed = sim.time - start
+                actual = sim.state.joint_q.numpy()[self.q[ids]]
+                if self.cancel:
+                    return dict(cancelled=True)
+                if self.abort:
+                    return dict(error=self.abort, code=-1)
+                if time.monotonic() - self.renewed > 2 or not np.isfinite(actual).all():
+                    return dict(error="Lost bridge or joint feedback", code=-1)
+                desired = np.array([np.interp(elapsed, times, col) for col in points.T])
+                self.feedback = dict(elapsed=elapsed, actual=actual.tolist(), desired=desired.tolist())
+                if elapsed > times[-1]:
+                    if np.all(abs(actual - points[-1]) <= cmd["tolerance"]):
+                        return {}
+                    if elapsed > times[-1] + cmd["grace"]:
+                        return dict(error="Goal position tolerance exceeded", code=-5)
+                values = motion.ctrl.numpy()
+                values[self.v[ids]] = desired
+                motion.ctrl.assign(values)
+                yield
+
     def exchange(self, commands, cameras, buffer):
         self.last_seen = time.monotonic()
         if self.reset!=self.live.resets:
@@ -138,16 +274,50 @@ class Adapter:
                     v=state.joint_qd.numpy()[self.v].tolist(),ee=ee,distortion=distortion,calibration=calibration,errors=errors)
 
 adapter=None
-def exchange(live, commands, cameras, buffer, sent_at=None):
+def submit_gui(live, name):
+    remote = getattr(live, "remote_manager", None)
+    if live.script or getattr(live, "remote_gui", None):
+        return {"ok": False, "error": "Executor busy."}
+    if not remote or remote.get("state") != "idle" or time.monotonic()-remote["received"] > 1:
+        return {"ok": False, "error": "Independent manager busy or unavailable."}
+    plan_id = "gui-" + uuid4().hex
+    live.remote_gui = dict(plan_id=plan_id, steps=[name], sent=time.monotonic(),
+                           episode=remote["episode"], revision=remote["revision"],
+                           session=[os.getpid(), live.generation, live.resets])
+    return {"ok": True, "playing": name, "plan_id": plan_id}
+
+
+def exchange(live, commands, cameras, buffer, goal=None, manager=None):
     global adapter
-    if sent_at is not None and sent_at <= getattr(live, "control_cutoff", 0):
-        commands = []
     if adapter is None or adapter.sim is not live.sim:
         if adapter is not None:
             for _,rig in adapter.rigs.values():rig.close()
             adapter.sim.last_pre_step_hooks.remove(adapter.drive)
         adapter=Adapter(live)
-    return adapter.exchange(commands,cameras,buffer)
+    adapter.session = [os.getpid(), live.generation, live.resets]
+    commands = [(key, value) for key, value, session in commands if session == adapter.session]
+    sample = adapter.exchange(commands, cameras, buffer)
+    worker = getattr(live, "planner_worker", None)
+    if worker:
+        sample["tool"]["planner"] = worker.status()
+    live.remote_manager = manager
+    if adapter.delivery and manager and (manager.get("plan_id") != adapter.delivery[0]
+                                         or manager["state"] not in ("running", "preempting")):
+        adapter.delivery = None
+    gui = getattr(live, "remote_gui", None)
+    if gui:
+        if not manager or gui["episode"] != manager.get("episode") or gui["session"] != adapter.session:
+            live.remote_gui = None
+        elif manager.get("plan_id") == gui["plan_id"]:
+            if manager["state"] not in ("pending", "running", "preempting"):
+                live.remote_gui = None
+        elif time.monotonic() - gui["sent"] > 2:
+            live.remote_gui = None
+            live.last_error = "Manager did not accept GUI plan"
+        else:
+            sample["tool"]["gui"] = gui
+    sample.update(session=adapter.session, goal=adapter.follow(goal))
+    return sample
 
 def start_tool(live,name):
     if live.script: return dict(ok=False,error="Tool already running")

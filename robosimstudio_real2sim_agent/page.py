@@ -19,6 +19,7 @@ the one :meth:`LiveSession.reset_now`.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 from robosimstudio.sim.draw import title_page
@@ -50,10 +51,33 @@ class LiveSession(StudioSession):
 
     def steps_held(self) -> bool:
         """While a routine plays that the page does not step this pass, the studio's own step would double it."""
-        return bool(self.host.script) and not self.host.page_steps_script()
+        if self.host.script:
+            return not self.host.page_steps_script()
+        return self.waiting_for_goal()
+
+    def waiting_for_goal(self) -> bool:
+        manager = getattr(self.host, "remote_manager", None)
+        return bool(manager and manager.get("composite")
+                    and manager["state"] == "running" and time.monotonic() - manager["received"] < 1)
+
+    def tick(self) -> bool:
+        if self.host.script or not self.waiting_for_goal():
+            return super().tick()
+        # Even when paused, the panel writes its gripper slider over the grasp target.
+        panels = [p for p in self.arms.values() if not p.suspended]
+        for panel in panels:
+            panel.suspended = True
+        try:
+            return super().tick()
+        finally:
+            for panel in panels:
+                panel.suspended = False
 
     def steps_forced(self) -> bool:
         """A routine the page steps is stepped whatever Pause says (a reset ends it, and the page stays paused)."""
+        request = getattr(self.host, "async_request", None)
+        if request and request["kind"] in ("solve_ik", "plan_motion", "move_to_pose"):
+            return False
         return self.host.page_steps_script()
 
     def reset_now(self) -> bool:

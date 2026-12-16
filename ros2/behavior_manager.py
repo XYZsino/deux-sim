@@ -1,4 +1,4 @@
-"""Single-writer execution journal. All mutations run on the simulator thread."""
+"""Single-writer execution journal. All mutations run on the owner thread."""
 import json
 import sqlite3
 import time
@@ -6,15 +6,16 @@ from uuid import uuid4
 
 
 class BehaviorManager:
-    def __init__(self, live):
-        self.scene = live.sim
-        self.reset = getattr(live, "resets", 0)
+    def __init__(self, execution, run_dir, *, reset=False):
+        self.execution = execution
+        self.pending_plan = None
+        self.plan_status = {}
         self.episode = uuid4().hex
         self.revision = -1
         self.fault = ""
         self.db = None
         try:
-            path = live.run_dir / "plans.sqlite3" if hasattr(live, "run_dir") else ":memory:"
+            path = run_dir / "plans.sqlite3" if run_dir is not None else ":memory:"
             self.db = sqlite3.connect(path, timeout=0.1)
             self.db.execute("""CREATE TABLE IF NOT EXISTS plans (
                 episode TEXT, plan TEXT, request TEXT, state TEXT, snapshot TEXT,
@@ -33,7 +34,7 @@ class BehaviorManager:
                     plan = json.loads(snapshot)
                     plan.update(state="interrupted", error="Host restarted or scene reset.")
                     self.write(plan)
-                if getattr(live, "behavior", None):
+                if reset:
                     self.db.execute("DELETE FROM recovery")
                 elif rows:
                     self.db.execute("INSERT INTO recovery VALUES (?)",
@@ -56,6 +57,18 @@ class BehaviorManager:
         payload = {key: plan.get(key) for key in (
             "state", "step", "step_index", "completed", "total", "list_revision",
             "execution_id", "error", "replacement_id")}
+        if plan.get("total") and plan.get("execution_id"):
+            parent = f"{plan['execution_id']}/{plan['step_index']}"
+            payload["skill_id"] = parent
+            if kind == "skill_expanded":
+                payload["children"] = plan["children"][str(plan["step_index"])]
+            index = plan.get("child_index")
+            if kind == "skill_child_succeeded":
+                index = plan["child_completed"] - 1
+            if index is not None:
+                payload.update(child_index=index, child_step=plan["children"][str(plan["step_index"])][index])
+                if kind.startswith("skill_child_") or "duration_ms" in details:
+                    payload.update(skill_id=f"{parent}/{index}", parent_skill_id=parent)
         payload.update(details)
         timestamp = details.get("received_at") or time.time()
         self.db.execute("INSERT INTO execution_events(episode,plan,timestamp,event,data) VALUES(?,?,?,?,?)",
@@ -75,6 +88,8 @@ class BehaviorManager:
             self.event(plan, "command_received", state="pending", received_at=plan.get("received_at"))
         kind = event or ("plan_" + plan["state"])
         if kind in ("plan_failed", "plan_preempted", "plan_interrupted") and plan.get("skill_started_at"):
+            if "child_index" in plan:
+                self.event(plan, kind.replace("plan_", "skill_child_"))
             self.event(plan, kind.replace("plan_", "skill_"))
         self.event(plan, kind, write_ms=write_ms)
 
@@ -91,23 +106,13 @@ class BehaviorManager:
             raise
 
 
-def manager(live):
-    current = getattr(live, "behavior", None)
-    if current and current.scene is live.sim and current.reset == getattr(live, "resets", 0):
-        return current
-    if current:
-        if current.db:
-            current.db.close()
-        live.pending_plan = None
-        live.plan_status = {}
-    live.behavior = BehaviorManager(live)
-    return live.behavior
-
-
-def heartbeat(live):
+def heartbeat(controller):
     from plan_executor import status
-    controller = manager(live)
-    plan = status(live)
+    # After a write fault don't attempt another transition from the heartbeat.
+    try:
+        plan = status(controller) if not controller.fault else {}
+    except sqlite3.Error:
+        plan = {}
     state = plan.get("state")
     if controller.fault:
         state = "faulted"
@@ -115,23 +120,13 @@ def heartbeat(live):
         state = "recovering"
     elif state not in ("running", "preempting", "pending"):
         state = "idle"
-    return dict(episode_id=controller.episode, robot_id="deux", list_revision=controller.revision,
+    return dict(episode_id=controller.episode, robot_id="deux", list_revision=controller.revision, runtime={},
                 manager_state=state, fault=controller.fault, plan=plan, timestamp=time.time())
 
 
-def result(live, episode, plan_id):
+def result(controller, episode, plan_id):
     from plan_executor import status
-    controller = manager(live)
-    status(live)
+    if not controller.fault:
+        status(controller)
     row = controller.lookup(episode, plan_id)
     return json.loads(row[1]) if row else None
-
-
-def record_duration(live, kind, started):
-    """Attach a measured backend span to the currently executing plan only."""
-    plan = getattr(live, "plan_status", {})
-    if plan.get("state") not in ("running", "preempting"):
-        return
-    controller = manager(live)
-    with controller.db:
-        controller.event(plan, kind, duration_ms=(time.perf_counter() - started) * 1000)

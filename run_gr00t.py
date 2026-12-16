@@ -176,7 +176,6 @@ def live_pick(live, target, steps, horizon, port, stopping):
     """Execute the right-hand cola policy on the existing physics thread."""
     from handoff import ToolStopped
     from motion_primitives import Motion
-    from behavior_manager import record_duration
 
     sim = live.sim
     contacts = live.ns["hand_contacts"]
@@ -201,11 +200,7 @@ def live_pick(live, target, steps, horizon, port, stopping):
         _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
         for start in range(0, steps, horizon):
             observation = observe()
-            started = perf_counter()
-            try:
-                reply = yield from live_request(live, socket, stopping, "get_action", observation=observation)
-            finally:
-                record_duration(live, "policy_request", started)
+            reply = yield from live_request(live, socket, stopping, "get_action", observation=observation)
             poses, fingers = action_chunk(reply)
             chunk_start = sim.time
             for index in range(min(horizon, steps - start)):

@@ -1,13 +1,11 @@
-"""Run plans on the simulation thread shared with GUI routines."""
+"""Single-writer plan lifecycle in the independent manager."""
 import json
 import math
 import sqlite3
 import time
 from uuid import uuid4
 
-from behavior_manager import manager
-from skill_runtime import bind, execute
-from tool_catalog import TOOLS
+from skill_runtime import Handoff, execute_step
 
 
 TRANSITIONS = {
@@ -23,49 +21,41 @@ def transition(plan, state):
     plan["state"] = state
 
 
-def finish(live, active, state, error=""):
-    transition(active, state)
-    active["error"] = error
-    if live.pending_plan:
-        pending, _ = live.pending_plan
-        live.pending_plan = None
-        active["replacement_error"] = "Replacement did not start."
-        transition(pending, "interrupted")
-        pending["error"] = active["replacement_error"]
-        manager(live).save(active, related=pending)
-    else:
-        manager(live).save(active)
+def finish(controller, active, state, error=""):
+    # Publish terminal states only after both snapshots have committed.
+    final = dict(active, error=error)
+    transition(final, state)
+    related = None
+    if controller.pending_plan:
+        pending, _ = controller.pending_plan
+        final["replacement_error"] = "Replacement did not start."
+        related = dict(pending, error=final["replacement_error"])
+        transition(related, "interrupted")
+    controller.save(final, related=related)
+    active.update(final)
+    if related:
+        pending.update(related)
+        controller.pending_plan = None
 
 
-def status(live):
-    manager(live)
-    state = getattr(live, "plan_status", {})
-    if state.get("state") in ("running", "preempting", "pending") and not any(
-        live.script_meta.get(id(gen), {}).get("serial") == state["serial"] for gen in live.script
-    ):
-        finish(live, state, "interrupted", "Simulation stopped the plan.")
+def status(controller):
+    execution = controller.execution
+    state = getattr(controller, "plan_status", {})
+    if state.get("state") in ("running", "preempting", "pending") and not execution.owns(state["serial"]):
+        finish(controller, state, "interrupted", "Execution stopped the plan.")
     return state
 
 
-def submit_gui(live, name, build_plan=None):
-    if live.script:
-        return {"ok": False, "error": "Executor busy."}
-    actions = build_plan(live.sim, live.session) if build_plan else None
-    plan_id = (f"gui-{name}-" if actions else "gui-") + uuid4().hex
-    steps = list(actions) if actions is not None else [name]
-    ok, error = _submit(live, plan_id, steps, "", None, 0, None, gui=True, actions=actions)
-    if not ok:
-        return {"ok": False, "error": error}
-    return {"ok": True, "playing": name, "serial": live.plan_status["serial"], "plan_id": plan_id}
+def submit_gui_steps(controller, plan_id, steps):
+    return _submit(controller, plan_id, steps, "", None, 0, None, gui=True)
 
 
-def submit(live, plan_id, steps, replaces_plan_id="", received_at=None):
-    return _submit(live, plan_id, list(steps), replaces_plan_id, None, 0, received_at)
+def submit(controller, plan_id, steps, replaces_plan_id="", received_at=None):
+    return _submit(controller, plan_id, list(steps), replaces_plan_id, None, 0, received_at)
 
 
-def sync_skill_list(live, episode_id, robot_id, plan_id, list_revision, mode, steps,
+def sync_skill_list(controller, episode_id, robot_id, plan_id, list_revision, mode, steps,
                     skill_timeout_sec=0, deadline=None, received_at=None):
-    controller = manager(live)
     if episode_id != controller.episode or robot_id != "deux":
         return False, "Wrong episode or robot."
     if type(list_revision) is not int or list_revision < 0 or not plan_id.strip():
@@ -76,35 +66,22 @@ def sync_skill_list(live, episode_id, robot_id, plan_id, list_revision, mode, st
         return False, "Invalid skill timeout."
     if mode == "execute_list" and deadline is not None and time.monotonic() > deadline:
         return False, "Command expired."
-    return _submit(live, plan_id, list(steps), "", list_revision, skill_timeout_sec, received_at)
+    return _submit(controller, plan_id, list(steps), "", list_revision, skill_timeout_sec, received_at)
 
 
-def stop(live, reason):
-    # Cancel both queued and running generators before accepting another owner.
-    serials = [live.script_meta[id(gen)]["serial"] for gen in live.script]
-    try:
-        live.stop_scripts(reason)
-    finally:
-        live.control_cutoff = time.monotonic()
-        if hasattr(live, "clear_ros_control"):
-            live.clear_ros_control()
-    for serial in serials:
-        error = getattr(live, "ended", {}).get(serial, {}).get("error")
-        if error:
-            raise RuntimeError(error)
-
-
-def _submit(live, plan_id, steps, replaces, revision, timeout, received_at, *, gui=False, actions=None):
+def _submit(controller, plan_id, steps, replaces, revision, timeout, received_at, *, gui=False):
     received_at = received_at or time.time()
-    controller = manager(live)
+    execution = controller.execution
     stopping = not steps and revision is not None
     if not plan_id.strip() or (not steps and not stopping):
         return False, "Provide a plan_id and at least one step."
     identity = json.dumps([steps, replaces, revision, float(timeout)])
     if revision is not None and revision < controller.revision:
         return False, "Stale revision."
+    if controller.fault and not stopping:
+        return False, controller.fault
     try:
-        current = status(live)
+        current = status(controller)
         row = controller.lookup(controller.episode, plan_id)
         if row:
             if row[0] != identity:
@@ -112,44 +89,60 @@ def _submit(live, plan_id, steps, replaces, revision, timeout, received_at, *, g
             prior = json.loads(row[1])
             return True, f"Already accepted. {prior['state']} {prior['error']}".strip()
     except sqlite3.Error as exc:
-        controller.fault = str(exc)
+        controller.fault = str(exc) or type(exc).__name__
         if not stopping:
             return False, controller.fault
-        current = getattr(live, "plan_status", {})
+        current = getattr(controller, "plan_status", {})
     if revision is not None and revision == controller.revision:
         return False, "Revision conflict."
-    if controller.fault and not stopping:
-        return False, controller.fault
     if not stopping:
-        # A later handoff may still need the scene's ordinary tools.
-        routines = live.routines()
-        if actions:
-            routines = {**routines, **actions}
         try:
-            skills = [bind(step, routines, gui=gui) for step in steps]
+            skills = execution.prepare(steps, revision=revision, gui=gui)
         except (ValueError, TypeError, KeyError, OverflowError, IndexError, AttributeError) as exc:
             return False, f"Invalid skill: {exc}"
     if replaces:
         if (current.get("state") != "running" or current.get("plan_id") != replaces
                 or current["list_revision"] is not None):
             return False, "Replacement requires the current running legacy plan ID."
-    elif live.script and not stopping:
-        if (revision is None or len(live.script) != 1
+    elif execution.count() and not stopping:
+        if (revision is None or execution.count() != 1
                 or current.get("state") not in ("running", "pending", "preempting")):
             return False, "Executor busy."
 
     plan = dict(plan_id=plan_id, received_at=received_at, episode_id=controller.episode, execution_id=uuid4().hex,
-                list_revision=revision, state="pending", step_index=0, step=skills[0].name if steps else "",
+                list_revision=revision, state="pending", step_index=0, step=skills[0][0] if steps else "",
                 total=len(steps), completed=0, error="", skill_timeout_sec=timeout)
-    if stopping:
-        controller.revision = revision
+    if revision is not None and execution.count() and getattr(execution, "defer_stop", False):
+        # Commit the replacement before asking the controller to cancel the old goal.
+        pending = controller.pending_plan
+        if pending:
+            prior = pending[0].copy()
+            if not prior["total"] and not stopping:
+                return False, "Stop in progress."
+            transition(prior, "superseded")
+        else:
+            prior = current.copy()
+            transition(prior, "preempting")
+        prior["replacement_id"] = plan_id
         try:
-            stop(live, "clear_and_stop")
-            status(live)
+            controller.save(plan, identity, related=prior)
+        except sqlite3.Error as exc:
+            return False, str(exc)
+        if not pending:
+            current.update(prior)
+        controller.pending_plan = (plan, [] if stopping else skills)
+        controller.revision = revision
+        return True, "Accepted. Awaiting goal termination."
+
+    if stopping:
+        try:
+            execution.stop("clear_and_stop")
+            status(controller)
             transition(plan, "succeeded")
             controller.save(plan, identity, event="stop_applied")
+            controller.revision = revision
         except Exception as exc:
-            controller.fault = str(exc)
+            controller.fault = str(exc) or type(exc).__name__
             return False, f"Stop or journal failure: {exc}"
         return True, "Stopped."
 
@@ -157,11 +150,9 @@ def _submit(live, plan_id, steps, replaces, revision, timeout, received_at, *, g
         if revision is None:
             return False, "Recovery requires a new revision or scene reset."
         try:
-            if not live.sim.state_is_finite():
-                raise RuntimeError("Invalid simulation state. Reset required.")
-            plan["initial_hand_contacts"] = live.ns["hand_contacts"](live.sim)
+            plan["initial_hand_contacts"] = execution.contacts(recovery=True)
         except Exception as exc:
-            controller.fault = str(exc)
+            controller.fault = str(exc) or type(exc).__name__
             return False, controller.fault
 
     if replaces:
@@ -175,84 +166,98 @@ def _submit(live, plan_id, steps, replaces, revision, timeout, received_at, *, g
     if revision is not None:
         controller.revision = revision
     if replaces:
-        live.pending_plan = (plan, skills)
+        controller.pending_plan = (plan, skills)
         current.update(prior)
         return True, "Replacement accepted; awaiting safe handoff."
+    return register(controller, current, plan, skills)
+
+
+def register(controller, current, plan, skills):
+    execution = controller.execution
+    revision = plan["list_revision"]
+    plan_id = plan["plan_id"]
     try:
-        if live.script:
+        if execution.count():
             current["cancel_state"] = "superseded" if current["state"] == "pending" else "preempted"
-            stop(live, "revision replaced")
+            execution.stop("revision replaced")
             if "cancel_state" in current:
-                finish(live, current, current.pop("cancel_state"))
+                finish(controller, current, current.pop("cancel_state"))
             plan["previous"] = previous(current)
-        live.pending_plan = None
+        controller.pending_plan = None
         if revision is None:
             transition(plan, "running")
-        plan["serial"] = live.start_script(run(live, plan, skills, routines),
-                                           name=f"Plan: {plan_id}", drives_page=True)
-        live.plan_status = plan
+        plan["serial"] = execution.start(run(controller, plan, skills), plan_id)
+        controller.plan_status = plan
         controller.save(plan, event="plan_registered" if revision is not None else "plan_running")
     except Exception as exc:
-        controller.fault = str(exc)
-        if getattr(live, "plan_status", None) is plan:
-            stop(live, "registration failed")
+        controller.fault = str(exc) or type(exc).__name__
+        if getattr(controller, "plan_status", None) is plan:
+            execution.stop("registration failed")
         if plan["state"] in TRANSITIONS:
-            finish(live, plan, "failed", str(exc))
+            finish(controller, plan, "failed", str(exc))
         return False, str(exc)
     return True, "Accepted."
+
+
+def complete_cancel(controller):
+    """Only called after the remote goal reached a terminal state."""
+    plan, skills = controller.pending_plan
+    controller.pending_plan = None
+    if skills:
+        return register(controller, controller.plan_status, plan, skills)
+    controller.execution.stop("clear_and_stop")
+    stopped = dict(plan)
+    transition(stopped, "succeeded")
+    controller.save(stopped, event="stop_applied")
 
 
 def previous(plan):
     return {key: plan[key] for key in ("plan_id", "state", "completed", "step_index", "step")}
 
 
-def run(live, active, actions, routines):
-    from handoff import ToolStopped
-    controller = manager(live)
+def run(controller, active, actions):
     try:
         while True:
             if active["state"] == "pending":
                 transition(active, "running")
                 controller.save(active)
-            for index, skill in enumerate(actions):
-                if live.pending_plan:
+            for index, (name, start) in enumerate(actions):
+                if controller.pending_plan:
                     break
-                active.update(step_index=index, step=skill.name, skill_started_at=time.time())
+                active.update(step_index=index, step=name, skill_started_at=time.time())
                 controller.save(active, event="skill_started")
                 try:
-                    routine = skill.run(live, routines, lambda: live.pending_plan is not None)
-                    result = yield from execute(routine, active["skill_timeout_sec"])
+                    result = yield from execute_step(controller, active, start)
                     if result is not None:
                         active.setdefault("step_results", {})[str(index)] = result
-                except ToolStopped:
-                    if not live.pending_plan:
+                except Handoff:
+                    if not controller.pending_plan:
                         raise
                     break
                 active.pop("skill_started_at")
                 active["completed"] += 1
                 controller.save(active, event="skill_succeeded")
-            if not live.pending_plan:
-                finish(live, active, "succeeded")
+            if not controller.pending_plan:
+                finish(controller, active, "succeeded")
                 return
-            contacts = live.ns["hand_contacts"](live.sim)
+            contacts = controller.execution.contacts(recovery=False)
             transition(active, "preempted")
             completed_plan = active
             prior = previous(active)
             prior["hand_contacts"] = contacts
             serial = active["serial"]
-            active, actions = live.pending_plan
-            live.pending_plan = None
+            active, actions = controller.pending_plan
+            controller.pending_plan = None
             transition(active, "running")
             active.update(previous=prior, serial=serial)
-            live.plan_status = active
-            live.script_meta[id(live.script[0])]["name"] = f"Plan: {active['plan_id']}"
+            controller.plan_status = active
             controller.save(completed_plan, related=active)
             yield
     except GeneratorExit:
         state = active.pop("cancel_state", "interrupted")
-        finish(live, active, state, "Simulation stopped the plan." if state == "interrupted" else "")
+        finish(controller, active, state, "Execution stopped the plan." if state == "interrupted" else "")
         raise
     except Exception as exc:
         if active["state"] in TRANSITIONS:
-            finish(live, active, "failed", str(exc))
+            finish(controller, active, "failed", str(exc))
         raise

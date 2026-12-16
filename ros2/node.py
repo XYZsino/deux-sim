@@ -10,7 +10,7 @@ from threading import Lock
 
 import numpy as np
 import rclpy
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.task import Future
 from rclpy.node import Node
@@ -26,13 +26,14 @@ from deux_hand_msgs.msg import HandCtlMessage
 from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
-from deux_sim_msgs.srv import Grasp, SubmitPlan, Tool, SyncSkillList, GetPlan
+from deux_sim_msgs.srv import Tool
 from deux_sim_msgs.srv import CloseGripper, ExecuteTrajectory, LocalizeObject, MoveToPose, PlanMotion, SolveIK
 from deux_sim_msgs.srv import GetCctv
 from deux_sim_msgs.srv import ObserveShelf, NavigateTo, MoveWrist, SetGripper, MoveJoints
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
 from tool_catalog import TOOLS
+from arm_action import ArmAction, positions
 
 CAMS=("zed2i_left","left_wrist_rgb","right_wrist_rgb")
 PREFIX=("/camera","/wrist_left","/wrist_right")
@@ -49,24 +50,17 @@ class LiveNode(Node):
         for topic in ("/robot_description","/arm/robot_description","/mobile/robot_description"):
             self.create_publisher(String,topic,durable).publish(description)
         self.tool_status=self.create_publisher(String,"/deux_sim/tool_status",10)
-        self.plan_pub = self.create_publisher(String, "/deux_sim/plan_status", durable)
-        self.previous_plan = None
-        self.create_service(SubmitPlan, "/deux_sim/submit_plan", self.submit_plan)
         self.pending_tool = None
-        self.behavior_pub = self.create_publisher(String, "/deux_sim/behavior_status", durable)
         self.last_sample = time.monotonic()
-        self.last_report = 0
-        self.create_timer(0.5, self.watchdog, callback_group=MutuallyExclusiveCallbackGroup())
-        self.create_service(SyncSkillList, "/deux_sim/sync_skill_list", self.sync_skill_list,
-                            callback_group=ReentrantCallbackGroup())
-        self.create_service(GetPlan, "/deux_sim/get_plan", self.get_plan,
-                            callback_group=MutuallyExclusiveCallbackGroup())
         self.tool_slot = Lock()
+        self.arm_action = ArmAction(self)
+        self.robot_status = self.create_publisher(String, "/state/status", durable)
+        self.teleop = None
+        self.create_timer(.5, self.publish_mode)
         group = ReentrantCallbackGroup()
         self.create_service(GetCctv, "/deux_sim/get_cctv", self.get_cctv, callback_group=group)
-        for action in sorted({tool.action for tool in TOOLS.values()}):
-            service_type = Grasp if action == "grasp" else Tool
-            self.create_service(service_type, "/deux_sim/" + action,
+        for action in sorted({tool.action for tool in TOOLS.values()} - {"grasp"}):
+            self.create_service(Tool, "/deux_sim/" + action,
                                 partial(self.tool_request, self.run_tool, action), callback_group=group)
         for action, service in (("solve_ik", SolveIK), ("plan_motion", PlanMotion),
                                 ("execute_trajectory", ExecuteTrajectory), ("move_to_pose", MoveToPose),
@@ -75,8 +69,9 @@ class LiveNode(Node):
                                 ("localize_object", LocalizeObject), ("close_gripper", CloseGripper)):
             self.create_service(service, "/deux_sim/" + action,
                                 partial(self.tool_request, self.manipulation, action), callback_group=group)
-        for path in TOOLS:
-            self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(path))
+        for path, tool in TOOLS.items():
+            if tool.action != "grasp":
+                self.create_service(Trigger, "/deux_sim/" + path, self.tool_callback(path))
         self.last_warning=0
         self.clock_pub=self.create_publisher(Clock,"/clock",10)
         self.joints={k:self.create_publisher(JointState,k,10) for k in
@@ -94,45 +89,13 @@ class LiveNode(Node):
         self.create_service(Trigger,"/deux_sim/release_control",self.release)
         self.create_timer(1/30,self.tick)
 
-    def watchdog(self):
-        age = time.monotonic() - self.last_sample
-        if age > 2:
-            self.behavior_pub.publish(String(data=json.dumps(
-                dict(manager_state="unavailable", sample_age_sec=age))))
-
-    def behavior_call(self, expression, timeout=5):
-        code = (f"import sys,json; sys.path.insert(0,{HOST_DIR!r}) if {HOST_DIR!r} not in sys.path else None; "
-                f"import plan_executor,behavior_manager; print(json.dumps({expression}))")
-        reply = request(Path("/live/ctl.sock"), dict(cmd="eval", code=code, timeout=timeout), timeout=timeout)
-        if not reply["ok"]:
-            raise RuntimeError(reply["error"])
-        return json.loads(reply["stdout"].strip().splitlines()[-1])
-
-    def sync_skill_list(self, req, res):
-        try:
-            args = json.dumps(message_to_ordereddict(req), allow_nan=False)
-            res.accepted, res.message = self.behavior_call(
-                f"plan_executor.sync_skill_list(live,deadline={time.monotonic()+5!r},received_at={time.time()!r},**json.loads({args!r}))")
-        except Exception as exc:
-            res.message = str(exc)
-        return res
-
-    def get_plan(self, req, res):
-        try:
-            plan = self.behavior_call(f"behavior_manager.result(live,{req.episode_id!r},{req.plan_id!r})", timeout=12)
-            res.found = plan is not None
-            res.status_json = json.dumps(plan)
-        except Exception as exc:
-            res.status_json = json.dumps(dict(error=str(exc)))
-        return res
-
-    def submit_plan(self, req, res):
-        try:
-            res.accepted, res.message = self.behavior_call(
-                f"plan_executor.submit(live,{req.plan_id!r},{list(req.steps)!r},{req.replaces_plan_id!r},received_at={time.time()!r})")
-        except Exception as exc:
-            res.message = str(exc)
-        return res
+    def publish_mode(self):
+        # The bridge cannot read the input mode of a remote teleop process.
+        mode = "controller" if "teleop" in self.get_node_names() else "off"
+        if self.arm_action.session and mode != self.teleop:
+            self.teleop = mode
+            status = dict(mode="standby", hand_type="deux", teleop=mode)
+            self.robot_status.publish(String(data=json.dumps(status)))
 
     def tool_callback(self,name):
         def start(req,res):
@@ -231,7 +194,7 @@ class LiveNode(Node):
         return res
 
     def queue(self,key,value):
-        self.pending[key]=value
+        self.pending[key] = (key, value, self.arm_action.session)
 
     def release(self,req,res):
         self.pending.clear()
@@ -241,8 +204,7 @@ class LiveNode(Node):
         return res
 
     def trajectory(self,m):
-        self.queue("arm",[list(m.joint_names),[p.time_from_start.sec+p.time_from_start.nanosec/1e9 for p in m.points],
-                          [list(p.positions) for p in m.points]])
+        self.queue("arm", positions(m))
 
     def hand(self,side,msg):
         if msg.action_state==2 and not msg.motors:
@@ -252,13 +214,14 @@ class LiveNode(Node):
     def tick(self):
         cams=[i for i in range(3) if self.rgb[i].get_subscription_count() or self.info[i].get_subscription_count()
               or (i==0 and self.depth.get_subscription_count())]
-        sent_at = time.monotonic()
-        commands=list(self.pending.items())
+        commands = list(self.pending.values())
         self.pending.clear()
+        goal = self.arm_action.command()
+        manager = self.arm_action.manager
         pending = self.pending_tool
         serial = pending[1] if pending else None
         code=(f'import sys,json,os; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
-              f'import deux_sim_io,behavior_manager; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r},{sent_at!r}),behavior=behavior_manager.heartbeat(live),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
+              f'import deux_sim_io; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r},{goal!r},{manager!r}),contacts=live.ns["hand_contacts"](live.sim),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
         try:
             reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code=code),timeout=8)
             if not reply["ok"]:raise RuntimeError(reply["error"])
@@ -272,6 +235,8 @@ class LiveNode(Node):
                         future.set_result(s["tool_result"])
             self.publish_sample(s,cams)
         except Exception as exc:
+            if goal:
+                self.arm_action.update(dict(error="Bridge unavailable", code=-1), None)
             if pending and not pending[2].done():
                 pending[2].set_exception(RuntimeError(f"Tool outcome unavailable: {exc}"))
             if time.monotonic()-self.last_warning>3:
@@ -280,17 +245,22 @@ class LiveNode(Node):
 
     def publish_sample(self,s,cams):
         self.last_sample = time.monotonic()
-        s["plan"] = s["behavior"]["plan"]
-        if self.last_sample - self.last_report >= 0.1 or s["plan"] != self.previous_plan:
-            self.behavior_pub.publish(String(data=json.dumps(s["behavior"])))
-            self.last_report = self.last_sample
-        if s["plan"] != self.previous_plan:
-            self.plan_pub.publish(String(data=json.dumps(s["plan"])))
-            self.previous_plan = s["plan"]
+        s["tool"]["session"] = s["session"]
+        s["tool"]["hand_contacts"] = s["contacts"]
+        grasp = self.arm_action.grasp
+        if grasp and time.monotonic() - self.arm_action.last_heartbeat < 1:
+            if not grasp["how"] and s["tool"]["running"].get("name") == "RunSimSkill":
+                s["tool"]["running"].update(name=grasp["name"], serial=grasp["serial"])
+            elif grasp["how"] and (s["tool"]["last"] or {}).get("serial") == grasp["last_serial"]:
+                s["tool"]["last"] = grasp
         self.tool_status.publish(String(data=json.dumps(s["tool"])))
         for err in s["errors"]: self.get_logger().warning(err)
         ns=round(s["time"]*1e9)
         stamp=Time(sec=ns//10**9,nanosec=ns%10**9)
+        if s["session"] != self.arm_action.session:
+            self.arm_action.session = s["session"]
+            self.publish_mode()
+        self.arm_action.update(s["goal"], stamp)
         self.clock_pub.publish(Clock(clock=stamp))
         names=s["names"]
         for topic,pub in self.joints.items():

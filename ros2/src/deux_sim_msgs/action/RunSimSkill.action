@@ -1,0 +1,11 @@
+# One validated simulator routine. The manager owns sequencing and revision state.
+string step
+string plan_id
+---
+int32 error_code
+string error_string
+string result_json
+bool handoff
+string durations_json
+---
+string runtime_json

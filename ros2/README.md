@@ -19,6 +19,8 @@ Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인�
 
 | 방향 | 토픽 | 메시지 |
 |---|---|---|
+| 액션 | /arm/deux_arm_controller/follow_joint_trajectory | control_msgs/action/FollowJointTrajectory (위치 목표) |
+| 출력 | /state/status | std_msgs/msg/String(JSON), reliable · transient local · depth 1 |
 | 입력 | /arm/deux_arm_controller/joint_trajectory | trajectory_msgs/msg/JointTrajectory |
 | 입력 | /mobile/cmd_vel | geometry_msgs/msg/Twist |
 | 입력 | /lift/control | deux_lift_controller_interfaces/msg/LiftCommand |
@@ -33,19 +35,33 @@ Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인�
 | 출력 | /deux_sim/plan_status | std_msgs/msg/String(JSON), transient local |
 | 출력 | /clock, /deux_sim/tool_status | rosgraph_msgs/msg/Clock, std_msgs/msg/String(JSON) |
 
-관절명은 DEUX 형식(예: arm_l_joint1)이며, 전체 상태에는 베이스·리프트·손가락도 포함된다. 팔은 부분 관절과 여러 위치 waypoint를 지원한다. 시간 기준은 수신 당시 시뮬레이션 시각에 대한 time_from_start이며 선형 보간한다. 위치 궤적 토픽 인터페이스이며 FollowJointTrajectory 액션 서버와 속도·가속도 추종은 구현하지 않았다. 모바일은 동체 좌표계의 x/y/yaw 속도를 평면 베이스 모델에 적용하고 1초 후 타임아웃된다. 리프트는 STOP=0, UP=1, DOWN=2를 사용한다. 손 단독 명령은 참조 레포에서 의미를 확인한 열기 프리셋(action_state=2)을 지원한다. 물체별 닫기는 기존 Pick 서비스의 관절별 파지 자세를 사용한다. 실기 손 드라이버의 모터 ID·제스처 프리셋은 에뮬레이션하지 않는다.
+관절명은 DEUX 형식(예: arm_l_joint1)이며, 전체 상태에는 베이스·리프트·손가락도 포함된다. 팔은 부분 관절과 여러 위치 waypoint를 지원한다. 시간 기준은 수신 당시 시뮬레이션 시각에 대한 time_from_start이며 선형 보간한다. 위치 궤적 토픽과 액션을 모두 지원한다. 속도·가속도 추종은 지원하지 않는다. 모바일은 동체 좌표계의 x/y/yaw 속도를 평면 베이스 모델에 적용하고 1초 후 타임아웃된다. 리프트는 STOP=0, UP=1, DOWN=2를 사용한다. 손 단독 명령은 참조 레포에서 의미를 확인한 열기 프리셋(action_state=2)을 지원한다. 물체별 닫기는 기존 Pick 서비스의 관절별 파지 자세를 사용한다. 실기 손 드라이버의 모터 ID·제스처 프리셋은 에뮬레이션하지 않는다.
 
 관측 타이머의 목표 주기는 30 Hz이다. 영상은 구독자가 있을 때 렌더링하며 같은 관측의 상태·영상에는 같은 시뮬레이션 시각이 붙는다. 렌더링이나 GUI 부하에 따라 발행률은 달라질 수 있다. 
 
+### DEUX 팔 제어 호환 범위
+
+시뮬레이터와 실기에는 서로 다른 `ROS_DOMAIN_ID`를 사용한다. 같은 이름의 Action Server가 한 도메인에 둘 이상 있으면 안 된다. 기존 브리지의 관측 루프에서 액션 진행과 응답을 처리한다. 별도 실행 서버는 필요 없다.
+
+- `/arm/deux_arm_controller/follow_joint_trajectory`는 양팔 14개 관절 중 일부 또는 전체를 받는다. 각 점에 위치와 증가하는 `time_from_start`를 넣는다. 0이 아닌 시작 시각, 속도·가속도·effort, 경로 허용오차와 다자유도 목표는 거절한다. 관절 한계는 호스트에서 검사하며 범위를 넘으면 수락 후 중단될 수 있다.
+- 목표 위치 허용오차는 관절별 `goal_tolerance.position`으로 지정한다. 기본값은 0.035 rad, 목표 시각 이후 대기 한도는 `goal_time_tolerance` 또는 기본 2초다. 시간은 시뮬레이션 시각을 사용한다. Feedback의 desired, actual, error는 요청 관절 순서다.
+- 브리지는 Manager가 발행하는 목표 UUID와 세션을 확인한 후에만 실행한다. 직접 보낸 액션은 실행되지 않는다. 진행 중인 액션은 실행 슬롯을 점유한다. Manager 신호가 1초 넘게 끊기거나 브리지의 갱신이 2초 넘게 끊기면 해당 실행을 중단한다.
+- `/state/status`는 `{"mode":"standby","hand_type":"deux","teleop":"off"}` 형식이다. ROS 그래프에서 `teleop` 노드를 발견하면 controller로 표시하고 팔 액션을 차단·중단한다. 입력 장치 종류 판별, packing 전환, 실기 제어권 보장은 제공하지 않는다. 상태는 변경 시 발행하므로 연결 감시는 별도 관절 피드백으로 확인한다.
+- 실제 로봇에 연결되지 않은 전용 시뮬레이터에서 브리지 컨테이너 안으로 `tests/check_arm_action.py`를 전달해 검사한다. 양팔을 움직이고 정지 revision을 제출한다.
+
+```bash
+docker exec -i "${DEUX_ROS_CONTAINER:-deux-sim-ros}" bash -c 'source /ws/install/setup.bash && python3 -' < tests/check_arm_action.py
+```
+
 ## 실행
 
-저장소 루트에서 `./ctl up --port 8922`로 GUI를 먼저 시작한다. 두 번째 터미널에서 브리지를 실행하고 계속 켜 둔다.
+저장소 루트에서 `./ctl up --port 8922`로 GUI를 먼저 시작한다. 두 번째 터미널에서 브리지와 독립 Behavior Manager를 실행하고 계속 켜 둔다.
 
 ```bash
 ./ros2/start
 ```
 
-이 스크립트가 저장소의 메시지·서비스 정의를 빌드하고 Jazzy 컨테이너를 시작한다. 세 번째 터미널에서 컨테이너에 접속해 관절 상태를 확인한다.
+이 스크립트가 저장소의 메시지·서비스 정의를 빌드하고 Jazzy 컨테이너 두 개를 시작한다. 브리지가 종료되면 함께 시작한 Manager도 종료한다. 세 번째 터미널에서 컨테이너에 접속해 관절 상태를 확인한다.
 
 ```bash
 docker exec -it deux-sim-ros bash
@@ -115,7 +131,15 @@ uv pip install --python .venv/bin/python --excludes <(echo 'embreex; platform_ma
 
 호스트 시뮬레이터를 새로 시작하고 별도 터미널에서 브리지를 실행한다. `plan_motion → execute_trajectory`가 기본 호출 순서다. `plan_motion`은 시뮬레이터를 움직이지 않으며 `move_to_pose`는 한 요청에서 계획과 실행을 마친다. 첫 요청은 GPU 커널 컴파일 때문에 오래 걸릴 수 있다. [cuRoboV2-Fast 릴리스](https://github.com/NVlabs/curobo/releases/tag/v0.9.0)
 
-플래너는 요청 시점의 리프트 자세를 기준으로 한쪽 팔의 경로를 계산한다. 카운터·트레이·반대쪽 팔은 충돌 박스로, 움직이는 팔과 손은 충돌 구로 표현한다. 파지가 확인된 물체는 손목과 함께 움직이는 충돌 형상으로 포함하고 질량·무게중심·관성을 갱신한다. 실행기는 최적화된 중간 웨이포인트와 시각을 받아 제어 틱 사이를 선형 보간한다. 계획 반환 전과 실행 시작 전에는 MuJoCo 장면에서도 경로를 샘플링해 접촉을 검사한다. 계획 이후 장애물이 계속 움직이는 상황에서의 회피는 검증 범위 밖이다.
+호스트는 첫 cuRobo 요청 때 별도 프로세스 하나를 시작한다. 준비 중인 요청은 대기하며, 팔과 충돌 형상에 맞춘 `MotionPlanner.warmup()`이 끝난 뒤 새 장면 스냅샷과 목표를 전달한다. 첫 목표에 따라 추가 GPU 컴파일이 발생할 수 있다. Worker는 관절 제어와 DB 쓰기를 수행하지 않는다.
+
+- `/deux_sim/behavior_status`의 `runtime`에서 `planner_state`(starting, warming_up, ready, planning, draining, failed), `phase_age_sec`, `planner_error`를 확인한다. 요청 중에는 `request_id`, `kind`, `elapsed_sec`도 발행한다.
+- 감시 스레드 하나가 Worker 응답과 종료, 기한을 확인한다. Worker가 죽거나 응답 기한을 초과하면 현재 요청을 실패 처리한다. 다음 요청 때 재초기화하며 실패한 동작은 자동 재실행하지 않는다. ROS 통신 감시는 독립적으로 유지한다.
+- 교체·정지 시 대기 중인 결과를 무효화한다. 이미 시작된 계산은 기한 내에 끝나면 결과만 버리고 Worker를 재사용한다. 이때 후속 계획 계산은 대기한다. 호스트는 에피소드, 실행 ID, revision, 단계와 요청 ID를 검사한다. GR00T는 기존 외부 서버와 실행별 소켓을 사용하며 응답 검사를 공유한다.
+- 워밍업을 포함한 cuRobo 요청 기한은 300초, GR00T 요청은 120초다. 설정된 Skill 기한이 더 짧으면 먼저 적용한다. GPU 커널 내부의 세부 진행률은 알 수 없다.
+- 로컬 장애 검사는 `PYTHONPATH=.:ros2 .venv/bin/python tests/check_async_runtime.py`로 실행한다. 별도 기본 장면을 새로 시작하고 해당 브리지 컨테이너에서 `tests/check_async_ros.py`를 실행하면 오른손을 움직이며 교체·정지·재실행과 상태 발행 간격을 확인한다.
+
+플래너는 워밍업 이후의 리프트 자세를 기준으로 한쪽 팔의 경로를 계산한다. 카운터·트레이·반대쪽 팔은 충돌 박스로, 움직이는 팔과 손은 충돌 구로 표현한다. 파지가 확인된 물체는 손목과 함께 움직이는 충돌 형상으로 포함하고 질량·무게중심·관성을 갱신한다. 실행기는 최적화된 중간 웨이포인트와 시각을 받아 제어 틱 사이를 선형 보간한다. 계획 반환 전과 실행 시작 전에는 MuJoCo 장면에서도 경로를 샘플링해 접촉을 검사한다. 계획 이후 장애물이 계속 움직이는 상황에서의 회피는 검증 범위 밖이다.
 
 #### 시뮬레이션 검증
 
@@ -161,13 +185,42 @@ ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
 ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
 ```
 
-서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 running, preempting, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
+서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 pending, running, preempting, preempted, superseded, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
 
-GUI의 **Run** 버튼은 루틴을 계획(`gui-…`)으로 제출한다. **Run deliver_order**는 트레이에 부족한 품목마다 `detect → navigate → align → pick → transport → place → verify`를 실행하고 마지막에 `verify_order`로 수량과 안정성을 확인한다. 예를 들어 `pick/left/gopizza/2`는 두 번째 피자를 왼손으로 집는 단계다. 각 단계는 해당 계획 안에서만 유효하며 ROS 개별 명령으로 노출되지 않는다. 다른 Run 루틴은 단일 단계다.
+GUI의 **Run** 버튼은 루틴을 계획(`gui-…`)으로 제출한다. **Run deliver_order**는 트레이에 부족한 품목마다 `detect → navigate → align → pick → transport → place → verify`를 실행하고 마지막에 `verify_order`로 수량과 안정성을 확인한다. 예를 들어 `pick/left/gopizza/2`는 두 번째 피자를 왼손으로 집는 단계다. 각 단계는 해당 계획 안에서만 유효하며 ROS 개별 명령으로 노출되지 않는다. `grasp`도 `align_pick → pick`으로 분해한다. `completed`와 `total`은 상위 단계 수를 유지한다. 하위 단계는 `children`에 상위 인덱스별로 저장하고 실행 중인 하위 인덱스와 이름은 `child_index`, `child_step`, 측정 결과는 `child_results`에 기록한다.
 
-실행 중 추가 클릭은 거절되며 GUI는 ROS revision을 올리지 않는다. 새 ROS revision은 GUI 계획을 교체할 수 있다. `./ctl play`는 기존 직접 재생 경로를 사용한다.
+기존 Run 버튼은 실행 중 추가 클릭을 거절하며 revision을 올리지 않는다. 별도의 [Task Manager Simulator](../README.md#gui에서-실행-중-계획-교체)는 표시된 episode와 revision을 기준으로 다음 revision의 `execute_list` 또는 `clear_and_stop`을 브리지에서 `sync_skill_list`로 보낸다. 세션이나 revision이 바뀐 요청은 폐기한다. 새 ROS revision은 GUI 계획을 교체할 수 있다. `./ctl play`는 기존 직접 재생 경로를 사용한다.
 
 실행 중 일반 제출은 busy로 거절된다. 같은 `plan_id`, 같은 순서의 `steps`, 같은 `replaces_plan_id`로 재전송하면 중복 실행하지 않는다. ID 중복 검사는 현재 에피소드 안에서 적용된다. 이전 에피소드의 기록은 SQLite에서 조회할 수 있다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+
+### 독립 Behavior Manager와 ROS 2 액션 클라이언트
+
+기본 명령 `./ros2/start`로 두 프로세스를 함께 시작한다. 각각 관리하거나 복구할 때만 아래처럼 나눠 실행한다. 두 터미널에서 같은 전용 ROS 도메인과 실행 디렉터리를 사용한다. 기본 명령과 중복 실행하지 않는다.
+
+```bash
+# 터미널 1 · 시뮬레이터 브리지
+ROS_DOMAIN_ID=193 ./ros2/start --standalone
+
+# 터미널 2 · 독립 Manager
+ROS_DOMAIN_ID=193 ./ros2/start --manager
+```
+
+- 독립 Manager만 `/deux_sim/submit_plan`, `/deux_sim/sync_skill_list`, `/deux_sim/get_plan`을 제공하고 `plan_status`, `behavior_status`를 발행한다. 시뮬레이터는 Manager를 생성하지 않는다. Manager가 없거나 바쁘면 GUI Run 요청을 거절한다.
+- 별도 컨테이너 이름은 `${DEUX_ROS_CONTAINER:-deux-sim-ros}-manager`다. Manager에는 시뮬레이터 제어 소켓을 마운트하지 않는다. `${DEUX_RUN_DIR:-run}/behavior/plans.sqlite3`를 단일 소유 스레드에서 관리한다. 이전 `run/plans.sqlite3`는 자동 이전하지 않는다. 이전 기록만 보려면 대시보드에 `--run-dir run`을 지정한다.
+- 공통 실행기는 팔 `move_joints`와 `execute_trajectory`를 `FollowJointTrajectory`로 변환한다. 리프트 포함 `move_joints`, `move_wrist`, `move_to_pose`, `navigate_to`, `set_gripper`, `close_gripper`, `groot_pick`, 카페 도구 20종과 장면 루틴은 `/deux_sim/run_skill` 액션(`deux_sim_msgs/action/RunSimSkill`)으로 실행한다. 이 내부 액션은 Manager가 보낸 목표만 처리한다. 알 수 없는 단계나 잘못된 인자가 있으면 시작 전 전체 요청을 거절한다. 양팔 관절값은 `/arm/joint_states`, 모드는 `/state/status`, 시뮬레이터 세션과 접촉 정보는 `/deux_sim/tool_status`에서 읽는다. 이 실행 구성은 시뮬레이터 전용이다.
+- Manager는 전체 계획을 검증하고 각 단계의 시작, 기한, 결과, 취소, 인계 및 SQLite 기록을 담당한다. 시뮬레이터는 한 번에 한 단계의 Generator를 실행하고 결과와 cuRobo·VLA 진행 상태를 반환한다. 두 액션은 같은 실행 슬롯을 사용한다.
+- GUI Run, Task Manager Simulator, ROS 계획 서비스 모두 Manager의 `skill_runtime.execute_step`에서 복합 동작을 분해한다. `deliver_order`가 시작될 때마다 Manager가 `RunSimSkill`의 내부 요청 `delivery/snapshot`으로 주문량, 재고, 트레이 수량을 읽는다. `composites.delivery_steps`가 부족한 품목, 사용할 손, 순서를 결정한다. 시뮬레이터는 해당 계획과 세션의 인식 정보와 파지 상태를 유지하면서 요청받은 한 단계만 실행한다. `skill_timeout_sec`는 상태 조회 및 하위 동작마다 새로 적용한다.
+- `/deux_sim/grasp` 및 집기 Trigger도 Manager에 한 단계 계획을 제출한다. Trigger 응답의 음수 `serial`은 시뮬레이터 스크립트와 구별하는 번호다. 장기 이력과 선점 결과는 함께 반환한 `episode_id`, `plan_id`로 `get_plan`에서 조회한다. 나머지 개별 도구 서비스와 직접 CLI 재생은 기존 경로를 유지한다.
+- 교체 또는 정지의 accepted는 명령 접수를 의미한다. 기존 목표가 끝날 때까지 기존 계획은 preempting, 새 명령은 pending이다. 취소 응답만으로 인계하지 않는다. 취소 시작부터 3초가 되기 전에 종료를 확인해야 한다. 기한에 도달하면 늦게 받은 결과로 다음 계획을 시작하지 않고 faulted로 차단한다. 정지 명령은 get_plan에서 succeeded를 확인한다. 액션 종료는 물리적 정지 보증이 아니다.
+- 독립 브리지는 Manager의 목표 UUID와 시뮬레이터 세션이 일치하는 Heartbeat를 요구한다. 신호가 1초 넘게 끊기면 목표를 중단한다. 브리지에 대기 중인 직접 제어 명령도 세션이 달라지면 폐기한다. 미확인 목표·대기 계획·시스템 장애가 없으면 일반 작업 실패 후에도 같은 시뮬레이터에서 재진열하거나 Reset하면 제어 상태와 피드백을 확인하고 새 에피소드로 전환한다. 실행 중 세션 변경, 시뮬레이터 프로세스 교체, 미완료 계획이 있는 Manager 재시작 등에서는 상태를 확인한 후 Manager를 `--manager --recover`로 다시 실행한다. 복구는 기존 계획을 재생하지 않는다.
+- 전용 시뮬레이터에서 아래 테스트는 팔·리프트·그리퍼를 움직이고 계획 교체, 정지, VLA 대기 중 취소, 시간 초과와 복구를 검사한다. 테스트용 포트 59194에는 VLA 서버가 없어야 한다.
+
+```bash
+docker exec -i "${DEUX_ROS_CONTAINER:-deux-sim-ros}" bash -c 'source /ws/install/setup.bash && python3 -' < tests/check_manager_ros.py
+PYTHONPATH=ros2 python3 -S tests/check_deux_execution.py
+```
+
+`check_manager_ros.py`는 기본 장면에서 로컬 59194 포트에 응답자가 없는 조건으로 VLA 대기 중 교체와 기한 초과도 확인한다. `check_behavior_ros.py`는 내비게이션·그리퍼·카페 도구, `check_async_ros.py`는 GPU 계획 교체를 검사한다. 후자의 두 검사는 각각 새 에피소드에서 실행한다.
 
 ### Behavior Manager와 목록 동기화
 
@@ -189,20 +242,13 @@ ros2 service call /deux_sim/get_plan deux_sim_msgs/srv/GetPlan \
 
 - 각 명령은 고유한 plan_id를 사용한다. 최신 명령의 동일한 재전송은 저장된 상태를 반환한다.
   과거 revision, 동일 revision의 다른 요청, 잘못된 에피소드는 거부한다.
-- `execute_list`는 기존 계획의 제너레이터를 닫고 새 계획을 등록한다. 첫 실행 전에는
-  `pending`이고 이때 교체되면 `superseded`로 끝난다. 실행 중 교체되면 `preempted`가 된다.
-  `submit_plan`의 체크포인트 인계는 기존 방식으로 제출한 계획끼리 사용한다.
-- `clear_and_stop`은 GUI를 포함한 호스트 스크립트 큐 전체와 ROS 어댑터의 보류 명령을 정리한다.
-  응답은 소프트웨어 정리 결과다. 물리 속도가 0인지 별도로 관측해야 한다.
-- `skill_timeout_sec`는 단계별 실제 경과 시간으로 0이면 비활성화된다. 제너레이터가
-  제어권을 반환할 때 검사한다. 긴 동기 연산 중에는 정지와 시간 초과 처리가 지연될 수 있다.
-- 정상 샘플은 약 10 Hz와 계획 상태 변경 시 발행된다. 2초 동안 샘플이 없으면 브리지가
-  `unavailable`을 보고한다. 브리지 자체의 단절은 구독자가 마지막 수신 시각으로 감시한다.
-- 실행 실패 후 `recovering`에서는 새 revision으로 재계획해야 한다. 새 동작 전에 유한한 물리 상태를
-  검사하고 손 접촉 정보를 기록한다. 호스트 재시작 시 미완료 계획은 `interrupted`로 기록하고
-  `faulted`로 차단한다. 장면을 확인하고 리셋한 다음 새 에피소드로 제출한다.
-- 실행 기록은 호스트 실행 디렉터리의 `plans.sqlite3`에 보존된다. 실행 디렉터리는 호스트마다
-  분리한다. 이력 자동 삭제는 없으므로 장기 운영 시 디스크 사용량을 확인한다.
+- `execute_list`는 기존 목표의 종료를 확인한 뒤 새 계획을 시작한다. 시작 전 교체된 계획은 `superseded`, 실행 중 교체된 계획은 `preempted`가 된다.
+- `submit_plan`의 `replaces_plan_id`는 체크포인트에서 인계한다. 중간 인계 지점이 없는 단계는 완료까지 기다린다.
+- `clear_and_stop`은 Manager가 관리하는 GUI 및 ROS 계획에 적용된다. 직접 실행한 `ctl play`나 개별 제어 서비스의 비상 정지 수단으로 사용할 수 없다.
+- `skill_timeout_sec`는 Manager가 확인하는 단계별 경과 시간 제한이다. 0이면 이 제한을 적용하지 않는다.
+- Manager는 약 10 Hz로 상태를 발행한다. 수신 단절은 구독자가 마지막 수신 시각으로 판단한다.
+- 실행 실패 후에는 접촉 상태와 피드백을 확인하고 새 revision을 제출한다. 미완료 계획이 남은 채 Manager를 재시작하면 `interrupted`를 기록하고 실행을 차단한다. 장면을 점검하고 위의 복구 절차를 따른다.
+- 실행 디렉터리는 인스턴스마다 분리한다. 이력은 자동 삭제되지 않는다.
 
 단위 검증은 `PYTHONPATH=.:ros2 .venv/bin/python tests/check_behavior_manager.py`로 실행한다.
 `tests/check_behavior_ros.py`는 전용 시뮬레이터의 새 에피소드와 ROS 브리지에서 실행한다.
@@ -244,7 +290,7 @@ GR00T는 호스트에 `requirements-policy.txt`를 설치하고 로컬 `gr00t_po
 진행된다. 마지막에 오른손 접촉과 4.5 cm 초과 상승을 함께 확인한다.
 
 실행기는 전체 목록의 도구 ID와 인자 구조를 수락 전에 검사한다. 현재 위치, 경로 충돌, 접촉 등
-장면 의존 조건은 실행 시점에 검사한다. 한 스크립트가 순차 실행하며 측정값을 반환한 단계는
+장면 의존 조건은 실행 시점에 검사한다. Manager가 단계를 순차 실행하며 측정값을 반환한 단계는
 `get_plan`의 `step_results`에서 0부터 시작하는 문자열 인덱스로 조회한다. 예를 들어
 `step_results["1"]["measured"]`는 두 번째 이동의 최종 위치다. 실패한 단계 이후의 동작은 실행하지 않는다.
 `plan_motion`과 `solve_ik`는 계산 결과만 반환하는 개별 ROS 서비스로 호출한다.
@@ -318,23 +364,57 @@ GUI의 **Cameras → cctv → Look through**에서 선반·로봇·트레이를 
 ```
 
 브라우저에서 http://127.0.0.1:8930/ 을 연다. 별도 인스턴스에서는
-`--run-dir`, `--container`, `--port`를 지정한다. 기본 실행 디렉터리와 컨테이너 이름은
-`ros2/start`의 `DEUX_RUN_DIR`, `DEUX_ROS_CONTAINER`와 같다. 대시보드는 해당 컨테이너에서
-ROS 구독자를 실행하고, 호스트에서 SQLite를 읽는다. localhost에서만 접속할 수 있다.
+`--run-dir`로 DB가 있는 폴더를 지정한다. 기본값은 `${DEUX_RUN_DIR:-run}/behavior`다.
+`--container`는 ROS 구독자를 실행할 브리지 컨테이너이며 `--port`로 웹 포트를 변경할 수 있다.
+대시보드는 호스트에서 SQLite를 읽으며 localhost에서만 접속할 수 있다.
 
 - 실시간 화면은 `/deux_sim/behavior_status`와 DB 이벤트를 약 0.5초마다 확인한다.
-  구조도에서 모듈을 선택하거나 상태 전이 화면에서 출발 상태를 바꿀 수 있다.
-- 과거 에피소드를 선택한 후 계획 실행 내역에서 스킬 이름을 누르면 시작 시점으로, 이벤트를 누르면 해당 이벤트 시점으로 이동한다. 품목별로 단계를 접거나 펼칠 수 있다.
+  상태 전이 탭(`/#states`)에서 Plan, Manager, Skill, Worker를 선택하면 전체 전이와 관련 코드를 확인하고 SVG로 저장할 수 있다.
+  초록 점은 실시간 또는 선택한 이력 시점의 상태다. 이력의 Manager 상태는 계획 기록에서 추정하며 Worker 상태는 실시간으로만 표시한다.
+- 과거 에피소드를 선택한 후 계획 실행 내역에서 스킬 이름을 누르면 시작 시점으로, 이벤트를 누르면 해당 이벤트 시점으로 이동한다. 상위 작업과 품목을 접거나 펼칠 수 있다. `skill_expanded`부터 하위 목록을 표시하고, `skill_child_*` 이벤트의 `skill_id`, `parent_skill_id`로 같은 이름의 반복 실행을 구별한다. 취소와 교체는 계획 단위로 요청한다.
   재생은 기록된 이벤트 시각을 따른다. 로봇 제어 요청은 보내지 않는다. JSON 내보내기는
   선택한 에피소드의 계획, 이벤트와 관측된 수신 공백을 저장한다.
 - `plans.sqlite3`의 `execution_events`는 계획 상태와 같은 트랜잭션으로 기록한다.
   도입 전 에피소드는 기존 최종 상태만 제공한다. 별도의 `dashboard.sqlite3`에는
   대시보드가 관측한 같은 에피소드의 2초 초과 ROS 정상 샘플 수신 공백을 저장한다.
-  화면의 개별 수신 표시는 최근 정상 샘플 600개까지다.
+  Worker가 생성된 뒤에는 활성 목표가 없어도 브리지가 Worker 상태를 전달한다. 마지막 피드백의 신선도는 `feedback_fresh`로 확인한다.
 - SQL 실행 시간은 계획 행의 INSERT/UPDATE 시간이며 커밋은 제외한다. VLA 시간은
-  모델 요청부터 응답까지의 대기 시간이고 모션 계획 시간은 경로 검증을 포함한다.
+  초기화 및 추론 요청별 대기 시간이고 모션 계획 시간은 경로 검증을 포함한다. 실패·취소된 작업도 종료 결과로 전달된 측정 시간을 기록한다. 통신 단절로 결과가 없으면 측정값이 누락될 수 있다.
   선점 지연은 ROS 수신에서 이전 계획 종료 기록까지의 시간이다. 물리 정지는 별도 측정한다.
 - `docs/behavior-dashboard.html`을 직접 열면 예시 시나리오 7개를 오프라인에서 볼 수 있다.
+  두 웹 화면을 복사할 때는 공통 파일 `docs/behavior-states.js`도 HTML과 같은 폴더에 둔다.
   실행 로그와 수신 공백은 자동 삭제하지 않는다.
 
 검증 명령은 `PYTHONPATH=.:ros2 .venv/bin/python tests/check_behavior_dashboard.py`다.
+
+## Behavior Manager 실행 경계
+
+`plan_executor.py`는 계획 검증, revision 교체, 단계별 기한과 FSM을 담당한다.
+`behavior_manager.py`는 에피소드와 SQLite 기록을 관리한다. 실행 환경은 계획을
+검증하고 각 단계를 시작할 Generator 팩토리를 반환한다. 검증 중에는 명령을 보내지 않는다.
+
+| 실행 환경 | 스케줄러 | 지원 범위 |
+|---|---|---|
+| `DeuxExecution` + `RosSkills` | 독립 Manager의 `tick()` | GUI, 계획 제출과 교체, 전체 시뮬레이터 Skill |
+
+실기 연결은 별도 프로세스에서 구성할 수 있다. 이 저장소의 `ros2/start`는 시뮬레이터 전용이다.
+실기용 ROS 노드나 하드웨어 publisher는 자동으로 시작되지 않는다.
+
+```python
+robot = DeuxExecution(driver, run_dir)  # 실행 환경별 전용 pathlib.Path
+# 아래 진입점은 같은 소유 스레드에서 호출한다.
+accepted, message = sync_skill_list(robot.manager, **request)
+robot.tick()  # 주기마다 한 번. 실행 예외를 기록하고 다음 명령을 기다린다.
+sample = heartbeat(robot.manager)
+```
+
+DEUX 드라이버가 지켜야 하는 계약은 `deux_execution.SkillDriver`에 있다. `bind()`에서 지원 범위를 검증하고 `start_skill()`에서 목표를 시작한다.
+
+- DEUX의 `src/deux_bringup/config/deux_arm_controllers.yaml`은 양팔 14개 관절과 부분 목표를 지원한다. 팔은 `/arm/deux_arm_controller`가 담당한다. 실기 드라이버는 리프트, 손, 이동 제어 경로를 구현하기 전까지 해당 요청을 거절해야 한다.
+- `/state/status`의 `mode=standby`와 `teleop=off`를 검사한다. 현재 DEUX의 `state_node.py`는 동일한 값의 재발행을 생략한다. 이 토픽만으로 생존이나 제어권을 판단하지 않는다.
+- `control_owned`와 `feedback_fresh`는 드라이버가 별도로 확인해야 하는 값이다. 제어권 중재와 `/arm/joint_states`의 최신성, 상태 공급자 연결을 검증한다. 동작 실패 후 재계획에는 실제 손 접촉 정보 `hand_contacts`도 필요하다.
+- 드라이버는 관절 한계, 속도, 충돌, 현재 자세를 검증하고 목표별 성공·실패를 구분한다. 토픽 발행만으로 성공 처리하지 않는다. 드라이버 호출은 소유 스레드를 블로킹하지 않아야 한다.
+- 교체·취소 시 `goal_pending`인 동안 `stop()`이 False를 반환하면 다음 tick에서 종료를 다시 확인한다. `RosSkills`는 3초 기한을 적용한다. 종료 확인에 실패하면 `faulted`로 차단한다.
+- 비정상 재시작이나 미확인 정지 후에는 현장 확인과 제어권 확보 후 `robot.reset_after_inspection()`으로 새 에피소드를 만든다. 기존 계획은 재생하지 않는다.
+
+ROS와 시뮬레이터 패키지가 없는 환경에서 `PYTHONPATH=ros2 python3 -S tests/check_deux_execution.py`로 모의 드라이버를 검증한다.

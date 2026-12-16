@@ -1,4 +1,6 @@
-from plan_executor import TOOLS, submit, status
+from tool_catalog import TOOLS
+from fake_execution import manager
+from plan_executor import submit, status
 
 first, second = "align_pick/right/cola", "pick/right/cola"
 calls = []
@@ -19,19 +21,19 @@ class Sim:
         self.script_meta[id(gen)] = {"serial":len(self.script_meta)}
         return self.script_meta[id(gen)]["serial"]
 live = Sim()
-assert not submit(live,"a",[first, "bad"])[0] and not calls
-assert submit(live,"a",[first,second,first])[0]
-assert submit(live,"a",[first,second,first])[0] and len(live.script)==1
-assert not submit(live,"b",[first])[0]
+assert not submit(manager(live),"a",[first, "bad"])[0] and not calls
+assert submit(manager(live),"a",[first,second,first])[0]
+assert submit(manager(live),"a",[first,second,first])[0] and len(live.script)==1
+assert not submit(manager(live),"b",[first])[0]
 try: list(live.script.pop())
 except RuntimeError: pass
-assert status(live)["completed"] == 1 and status(live)["state"]=="failed" and calls==["started"]
-assert submit(live,"b",[first])[0]
+assert status(manager(live))["completed"] == 1 and status(manager(live))["state"]=="failed" and calls==["started"]
+assert submit(manager(live),"b",[first])[0]
 list(live.script.pop())
-assert status(live)["state"]=="succeeded"
-assert submit(live,"c",[first])[0]
+assert status(manager(live))["state"]=="succeeded"
+assert submit(manager(live),"c",[first])[0]
 live.script.pop().close()
-assert status(live)["state"]=="interrupted"
+assert status(manager(live))["state"]=="interrupted"
 
 # Replace a cooperative tool while it runs. Its remaining steps must never start.
 from handoff import ToolStopped
@@ -44,21 +46,21 @@ def checkpoint(sim, session, stopping=None):
 
 live.ns = {"hand_contacts": lambda sim: {"left": [], "right": ["cola"]}}
 live.routines = lambda: {first: checkpoint, second: routine}
-assert submit(live, "old", [first, first])[0]
+assert submit(manager(live), "old", [first, first])[0]
 running = live.script[0]
 next(running)
-assert not submit(live, "new", [second], "stale")[0]
-assert not submit(live, "new", ["unknown"], "old")[0]
-assert submit(live, "new", [second], "old")[0]
-assert status(live)["state"] == "preempting"
-assert not submit(live, "third", [second], "old")[0]
-assert submit(live, "new", [second], "old")[0]
+assert not submit(manager(live), "new", [second], "stale")[0]
+assert not submit(manager(live), "new", ["unknown"], "old")[0]
+assert submit(manager(live), "new", [second], "old")[0]
+assert status(manager(live))["state"] == "preempting"
+assert not submit(manager(live), "third", [second], "old")[0]
+assert submit(manager(live), "new", [second], "old")[0]
 list(running)
 live.script.pop()
 assert calls.count("checkpoint") == 1
-assert status(live)["state"] == "succeeded"
-assert status(live)["previous"]["completed"] == 0
-assert status(live)["previous"]["hand_contacts"]["right"] == ["cola"]
+assert status(manager(live))["state"] == "succeeded"
+assert status(manager(live))["previous"]["completed"] == 0
+assert status(manager(live))["previous"]["hand_contacts"]["right"] == ["cola"]
 
 # A composite grasp is one plan step, using the same arm and target in both phases.
 from tool_catalog import bind_tools
@@ -74,20 +76,20 @@ bound = bind_tools(pick, fail)
 assert set(bound) == set(TOOLS) and len(bound) == 20
 live.routines = lambda: bound
 grasp = "grasp/right/cola"
-assert submit(live, "complete-grasp", [grasp])[0]
+assert submit(manager(live), "complete-grasp", [grasp])[0]
 list(live.script.pop())
 assert phases == [("right", "cola", True), ("right", "cola", False)]
-assert status(live)["completed"] == 1
+assert status(manager(live))["completed"] == 1
 
 phases.clear()
-assert submit(live, "stop-grasp", [grasp])[0]
+assert submit(manager(live), "stop-grasp", [grasp])[0]
 running = live.script[0]
 next(running)
-assert submit(live, "replace-grasp", ["align_pick/left/gopizza"], "stop-grasp")[0]
+assert submit(manager(live), "replace-grasp", ["align_pick/left/gopizza"], "stop-grasp")[0]
 list(running)
 live.script.pop()
 assert phases == [("right", "cola", True), ("left", "gopizza", True)]
-assert status(live)["previous"]["completed"] == 0
+assert status(manager(live))["previous"]["completed"] == 0
 
 # A plan owns one script across demonstrations, navigation and motion. Validate
 # every step before accepting a replacement, and preserve generator return values.
@@ -96,7 +98,7 @@ from unittest.mock import patch
 
 import manipulation
 from plan_executor import sync_skill_list
-from behavior_manager import manager, result
+from behavior_manager import result
 
 episode = manager(live).episode
 nav = json.dumps(dict(skill="navigate_to", x=1, y=2, yaw=0))
@@ -122,7 +124,7 @@ def motion(host, name, args):
 
 
 def sync(revision, steps):
-    return sync_skill_list(live, episode, "deux", f"mixed-{revision}", revision,
+    return sync_skill_list(manager(live), episode, "deux", f"mixed-{revision}", revision,
                            "execute_list" if steps else "clear_and_stop", steps, 60)[0]
 
 
@@ -139,11 +141,39 @@ with patch.object(manipulation, "motion_routine", motion):
     list(live.script[0])
     live.script.pop()
     assert events == ["navigate_to", "closed", "set_gripper", "closed"]
-    saved = result(live, episode, "mixed-1")
+    saved = result(manager(live), episode, "mixed-1")
     assert saved["state"] == "succeeded" and saved["completed"] == 3
     assert saved["step_results"]["1"]["measured"] == [1, 2, 0]
     assert sync(2, [nav, grip])
     next(live.script[0])
     assert sync(3, [])
     assert events[-2:] == ["navigate_to", "closed"]
-    assert result(live, episode, "mixed-2")["state"] == "interrupted"
+    assert result(manager(live), episode, "mixed-2")["state"] == "interrupted"
+
+# A standalone GUI submission queues only the top-level request without creating a local manager.
+import time
+from deux_sim_io import submit_gui
+
+remote = Sim()
+remote.generation = remote.resets = 0
+assert not submit_gui(remote, first)["ok"] and not hasattr(remote, "behavior")
+remote.remote_manager = dict(state="idle", received=time.monotonic()-3, episode="e", revision=3)
+assert not submit_gui(remote, first)["ok"]
+remote.remote_manager["received"] = time.monotonic()
+reply = submit_gui(remote, "deliver_order")
+assert reply["ok"] and remote.remote_gui["plan_id"] == reply["plan_id"]
+assert remote.remote_gui["steps"] == ["deliver_order"] and remote.remote_gui["revision"] == 3
+assert not submit_gui(remote, first)["ok"] and not hasattr(remote, "behavior")
+
+from types import SimpleNamespace
+from robosimstudio_real2sim_agent.page import LiveSession, StudioSession
+
+page = LiveSession.__new__(LiveSession)
+page.host = remote
+arm = SimpleNamespace(suspended=False)
+page.arms = {"left": arm}
+remote.remote_manager.update(state="running", composite=True, plan_id=reply["plan_id"], received=time.monotonic())
+with patch.object(StudioSession, "tick", lambda self: self.steps_held() and arm.suspended):
+    assert page.tick() and not arm.suspended
+    remote.remote_manager["received"] -= 2
+    assert not page.tick() and not arm.suspended

@@ -7,8 +7,8 @@ from deux_sim_msgs.srv import GetPlan, SyncSkillList
 from std_msgs.msg import String
 
 
-def wait_for(predicate):
-    deadline = time.monotonic() + 15
+def wait_for(predicate, timeout=15):
+    deadline = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < deadline, sample
         rclpy.spin_once(node, timeout_sec=0.1)
@@ -49,12 +49,13 @@ try:
     assert sync(1).accepted
     wait_for(lambda: sample["plan"].get("state") == "running")
     assert sync(2).accepted
-    assert state(1) == "preempted"
+    wait_for(lambda: state(1) == "preempted")
     assert sync(2).accepted
     assert not sync(1).accepted
     start = time.monotonic()
     assert sync(3, stop=True).accepted
     print("Stop service round trip (ms)", round((time.monotonic() - start) * 1000, 1))
+    wait_for(lambda: state(3) == "succeeded")
     assert state(2) == "interrupted"
     assert state(3) == "succeeded"
     wait_for(lambda: sample["list_revision"] == 3 and sample["manager_state"] == "idle")
@@ -67,7 +68,7 @@ try:
         "align_pick/right/cola",
     ]
     assert sync(4, steps=mixed).accepted
-    wait_for(lambda: sample["plan"].get("plan_id") == "test-4" and sample["plan"]["state"] == "succeeded")
+    wait_for(lambda: sample["plan"].get("plan_id") == "test-4" and sample["plan"]["state"] in ("succeeded", "failed"), timeout=45)
     assert state(4) == "succeeded"
     plan = sample["plan"]
     assert plan["completed"] == len(mixed)

@@ -148,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8930)
-    parser.add_argument("--run-dir", type=Path, default=os.getenv("DEUX_RUN_DIR", ROOT / "run"))
+    parser.add_argument("--run-dir", type=Path, default=Path(os.getenv("DEUX_RUN_DIR", ROOT / "run")) / "behavior")
     parser.add_argument("--container", default=os.getenv("DEUX_ROS_CONTAINER", "deux-sim-ros"))
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

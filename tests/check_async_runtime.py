@@ -66,6 +66,25 @@ def check():
         except ToolStopped:
             assert live.async_request is None
 
+    import deux_sim_io
+    live.skill_durations = []
+    request = live_request(live, Mock(poll=Mock(return_value=False)), lambda: False, "reset")
+    next(request)
+    request.close()
+    assert len(live.skill_durations) == 1 and live.skill_durations[0][0] == "policy_request"
+
+    adapter = Mock(sim=live.sim)
+    adapter.exchange.return_value = {"tool": {}}
+    old = [os.getpid(), live.generation, live.resets]
+    live.resets += 1
+    current = [os.getpid(), live.generation, live.resets]
+    live.planner_worker = Mock()
+    live.planner_worker.status.return_value = {"planner_state": "draining"}
+    with patch.object(deux_sim_io, "adapter", adapter):
+        sample = deux_sim_io.exchange(live, [("left", 2, None), ("lift", 1, old), ("right", 2, current)], [], None)
+        adapter.exchange.assert_called_once_with([("right", 2)], [], None)
+        assert sample["tool"]["planner"]["planner_state"] == "draining"
+
     worker = planner_worker.PlannerWorker()
 
     def request(goal, timeout=5):

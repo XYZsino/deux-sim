@@ -260,7 +260,7 @@ demo_y_offsets = {i["id"]: i["demo_y_offset"] for i in order["items"] if "demo_y
 routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts, kinds, demo_y_offsets, shelf_center_y=shelf_center_y),
                            place_tools.install(origin, route, tray, hand_contacts, kinds)))
 
-from delivery import deliver_order, delivery_plan
+from delivery import deliver_order
 from functools import partial
 costmap = PlanarCostmap(obstacle_bounds)
 delivery_context = dict(kinds=kinds, counts=order["counts"], shelf_center_y=shelf_center_y, origin=origin, height=height, costmap=costmap, table_dock=route[-1],
@@ -273,9 +273,7 @@ def play_gui(live, name):
     path = str(ROOT / "ros2")
     if path not in sys.path:
         sys.path.insert(0, path)
-    from plan_executor import submit_gui
-    if name == "deliver_order":
-        return submit_gui(live, name, partial(delivery_plan, context=delivery_context))
+    from deux_sim_io import submit_gui
     return submit_gui(live, name)
 
 

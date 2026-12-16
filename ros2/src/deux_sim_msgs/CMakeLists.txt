@@ -6,6 +6,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME} "srv/SubmitPlan.srv" "srv/Grasp.srv" "srv/Tool.srv"
+  "action/RunSimSkill.action"
   "srv/SolveIK.srv" "srv/PlanMotion.srv" "srv/ExecuteTrajectory.srv"
   "srv/MoveToPose.srv" "srv/CloseGripper.srv" "srv/LocalizeObject.srv"
   "srv/ObserveShelf.srv" "srv/NavigateTo.srv" "srv/MoveWrist.srv" "srv/SetGripper.srv" "srv/MoveJoints.srv"

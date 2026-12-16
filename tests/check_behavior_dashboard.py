@@ -3,9 +3,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import sqlite3
 
-from behavior_manager import manager
+from fake_execution import manager
 from dashboard import Monitor, read_history
-from plan_executor import submit, submit_gui, sync_skill_list
+from plan_executor import submit, submit_gui_steps, sync_skill_list
 
 
 class Host:
@@ -43,7 +43,7 @@ with TemporaryDirectory() as folder:
     episode = controller.episode
 
     def start(revision):
-        return sync_skill_list(live, episode, "deux", str(revision), revision,
+        return sync_skill_list(manager(live), episode, "deux", str(revision), revision,
                                "execute_list", ["align_pick/right/cola"])[0]
 
     assert start(1)
@@ -63,37 +63,33 @@ with TemporaryDirectory() as folder:
     assert not read_history(path, "unrelated")["events"]
     assert read_history(path)["episodes"][0]["count"] == 2
 
-    assert not submit(live, "remote", ["deliver_order"])[0]
-
-    def build_plan(sim, session):
-        return {"detect/left/gopizza/1": live.delivery, "verify_order": live.delivery}
-
-    gui = submit_gui(live, "deliver_order", build_plan)
-    assert gui["ok"] and gui["plan_id"].startswith("gui-")
-    assert not submit_gui(live, "align_pick/right/cola")["ok"]
+    delivery = {"detect/left/gopizza/1": live.delivery, "verify_order": live.delivery}
+    live.routines = lambda: {**Host.routines(live), **delivery}
+    assert submit_gui_steps(controller, "gui-1", list(delivery))[0]
+    assert not submit_gui_steps(controller, "gui-busy", ["align_pick/right/cola"])[0]
     list(live.script.pop())
     history = read_history(path, episode)
-    assert history["plans"][-1]["steps"] == list(build_plan(None, None))
-    assert [(e["kind"], e["step_index"]) for e in history["events"] if e["plan"] == gui["plan_id"]
+    assert history["plans"][-1]["steps"] == list(delivery)
+    assert [(e["kind"], e["step_index"]) for e in history["events"] if e["plan"] == "gui-1"
             and e["kind"].startswith("skill_")] == [
         ("skill_started", 0), ("skill_succeeded", 0), ("skill_started", 1), ("skill_succeeded", 1)]
     assert history["events"][-1]["kind"] == "plan_succeeded"
     assert controller.revision == 2
     # Handoff from plan-local steps to a tool in the scene catalog.
     live.ns = {"hand_contacts": lambda sim: {"left": [], "right": []}}
-    current = submit_gui(live, "deliver_order", build_plan)
+    assert submit_gui_steps(controller, "gui-2", list(delivery))[0]
     next(live.script[0])
-    assert submit(live, "replacement", ["align_pick/right/cola"], current["plan_id"])[0]
+    assert submit(manager(live), "replacement", ["align_pick/right/cola"], "gui-2")[0]
     list(live.script[0])
     live.script.pop()
     previous, replacement = read_history(path, episode)["plans"][-2:]
     assert previous["state"] == "preempted" and previous["completed"] == 1
     assert replacement["state"] == "succeeded"
 
-    assert submit_gui(live, "deliver_order", build_plan)["ok"]
+    assert submit_gui_steps(controller, "gui-3", list(delivery))[0]
     next(live.script[0])
     assert start(3)
-    assert not submit_gui(live, "deliver_order")["ok"]
+    assert not submit_gui_steps(controller, "gui-busy", list(delivery))[0]
     list(live.script.pop())
     assert [p["state"] for p in read_history(path, episode)["plans"][-2:]] == ["preempted", "succeeded"]
 

@@ -69,7 +69,7 @@ const diagrams={
    ['idle','faulted','프로세스 변경 · 저널 장애','M89 294V556H844V479',392,556],
    ['pending','faulted','저널 장애','M465 76V34H932V455H876',697,34],
    ['running','faulted','세션 변경 · 저널 장애','M527 294V414H757V431',631,414],
-   ['preempting','faulted','종료 확인 3초 초과','M808 294V431',809,344],
+   ['preempting','faulted','종료 미확인 3초','M808 294V431',809,344],
    ['recovering','faulted','복구 검사 실패','M538 455H730',633,455],
    ['faulted','idle','점검 후 새 에피소드','M763 479V510H115V294',391,510]
   ]},

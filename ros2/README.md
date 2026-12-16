@@ -212,7 +212,7 @@ ROS_DOMAIN_ID=193 ./ros2/start --manager
 - GUI Run, Task Manager Simulator, ROS 계획 서비스 모두 Manager의 `skill_runtime.execute_step`에서 복합 동작을 분해한다. `deliver_order`가 시작될 때마다 Manager가 `RunSimSkill`의 내부 요청 `delivery/snapshot`으로 주문량, 재고, 트레이 수량을 읽는다. `composites.delivery_steps`가 부족한 품목, 사용할 손, 순서를 결정한다. 시뮬레이터는 해당 계획과 세션의 인식 정보와 파지 상태를 유지하면서 요청받은 한 단계만 실행한다. `skill_timeout_sec`는 상태 조회 및 하위 동작마다 새로 적용한다.
 - `/deux_sim/grasp` 및 집기 Trigger도 Manager에 한 단계 계획을 제출한다. Trigger 응답의 음수 `serial`은 시뮬레이터 스크립트와 구별하는 번호다. 장기 이력과 선점 결과는 함께 반환한 `episode_id`, `plan_id`로 `get_plan`에서 조회한다. 나머지 개별 도구 서비스와 직접 CLI 재생은 기존 경로를 유지한다.
 - 교체 또는 정지의 accepted는 명령 접수를 의미한다. 기존 목표가 끝날 때까지 기존 계획은 preempting, 새 명령은 pending이다. 취소 응답만으로 인계하지 않는다. 취소 시작부터 3초가 되기 전에 종료를 확인해야 한다. 기한에 도달하면 늦게 받은 결과로 다음 계획을 시작하지 않고 faulted로 차단한다. 정지 명령은 get_plan에서 succeeded를 확인한다. 액션 종료는 물리적 정지 보증이 아니다.
-- 독립 브리지는 Manager의 목표 UUID와 시뮬레이터 세션이 일치하는 Heartbeat를 요구한다. 신호가 1초 넘게 끊기면 목표를 중단한다. 브리지에 대기 중인 직접 제어 명령도 세션이 달라지면 폐기한다. 미확인 목표·대기 계획·시스템 장애가 없으면 일반 작업 실패 후에도 같은 시뮬레이터에서 재진열하거나 Reset하면 제어 상태와 피드백을 확인하고 새 에피소드로 전환한다. 실행 중 세션 변경, 시뮬레이터 프로세스 교체, 미완료 계획이 있는 Manager 재시작 등에서는 상태를 확인한 후 Manager를 `--manager --recover`로 다시 실행한다. 복구는 기존 계획을 재생하지 않는다.
+- 독립 브리지는 Manager의 목표 UUID와 시뮬레이터 세션이 일치하는 Heartbeat를 요구한다. 신호가 1초 넘게 끊기면 목표를 중단한다. 브리지에 대기 중인 직접 제어 명령도 세션이 달라지면 폐기한다. 같은 시뮬레이터에서 대기 중이거나 일반 작업이 실패한 뒤에는 재진열 또는 Reset으로 새 에피소드를 시작할 수 있다. 실행 중인 작업, 미확인 목표, 대기 계획, 시스템 장애가 없고 제어 상태와 피드백이 정상이어야 한다. 실행 중 세션 변경, 시뮬레이터 프로세스 교체, 미완료 계획이 있는 Manager 재시작 등에서는 상태를 확인한 후 Manager를 `--manager --recover`로 다시 실행한다. 복구는 기존 계획을 재생하지 않는다.
 - 전용 시뮬레이터에서 아래 테스트는 팔·리프트·그리퍼를 움직이고 계획 교체, 정지, VLA 대기 중 취소, 시간 초과와 복구를 검사한다. 테스트용 포트 59194에는 VLA 서버가 없어야 한다.
 
 ```bash
@@ -367,6 +367,10 @@ GUI의 **Cameras → cctv → Look through**에서 선반·로봇·트레이를 
 `--run-dir`로 DB가 있는 폴더를 지정한다. 기본값은 `${DEUX_RUN_DIR:-run}/behavior`다.
 `--container`는 ROS 구독자를 실행할 브리지 컨테이너이며 `--port`로 웹 포트를 변경할 수 있다.
 대시보드는 호스트에서 SQLite를 읽으며 localhost에서만 접속할 수 있다.
+
+구조도 전용 웹은 별도 터미널에서 `.venv/bin/python ros2/architecture.py`로 실행하고
+http://127.0.0.1:8932/ 에서 연다. 실시간 표시는 기본 관제 웹의
+`http://127.0.0.1:8930/api/live`를 사용한다. 관제 웹을 다른 포트로 실행하면 구조도는 오프라인으로 볼 수 있다.
 
 - 실시간 화면은 `/deux_sim/behavior_status`와 DB 이벤트를 약 0.5초마다 확인한다.
   상태 전이 탭(`/#states`)에서 Plan, Manager, Skill, Worker를 선택하면 전체 전이와 관련 코드를 확인하고 SVG로 저장할 수 있다.

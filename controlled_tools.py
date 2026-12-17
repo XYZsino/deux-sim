@@ -51,19 +51,33 @@ FINGER_BLOCKED_RAD = .05  # calibration knob: re-measure for thinner items or a 
 FINGER_SETTLED_RAD_S = .1  # fingers still closing after a slip are not "blocked" (calibration knob)
 
 
+_head = {}  # sim, camera and renderer of the last scan, reused until the scene is rebuilt
+
+
+def _head_renderer(sim):
+    """Making a renderer takes ~2 s and blocks the sim loop (the Behavior Manager faults on >1 s of
+    stale feedback); rendering with a kept one takes ~0.03 s. Rebuilt when the sim object changes."""
+    from dataclasses import replace
+
+    if _head.get("sim") is not sim:
+        if "renderer" in _head:
+            try:
+                _head["renderer"].close()
+            except Exception:  # the old sim may already be torn down
+                pass
+        camera = replace(sim._camera_for(HEAD_CAMERA), channels=("rgb", "depth", "seg"))
+        _head.update(sim=sim, camera=camera, renderer=sim.make_renderer("gl", cameras=[camera], msaa=0))
+    return _head["camera"], _head["renderer"]
+
+
 def _head_camera_detections(sim, context):
     """Shelf items seen by the robot's own head RGB-D camera (no fixed scene cameras)."""
-    from dataclasses import replace
     from types import SimpleNamespace
 
     from shelf_perception import detect_frame
 
-    camera = replace(sim._camera_for(HEAD_CAMERA), channels=("rgb", "depth", "seg"))
-    renderer = sim.make_renderer("gl", cameras=[camera], msaa=0)
-    try:
-        frame = renderer.render(sim.state)[HEAD_CAMERA]
-    finally:
-        renderer.close()
+    camera, renderer = _head_renderer(sim)
+    frame = renderer.render(sim.state)[HEAD_CAMERA]
     # Self-filter: drop the robot's own pixels so a hand beside an item is not merged into it
     # (a real robot does the same by projecting its URDF into the depth image).
     depth = np.asarray(frame["depth"]).squeeze().copy()

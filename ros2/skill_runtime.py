@@ -147,6 +147,9 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         return Skill(step, {})
     if gui and step in routines:
         return Skill(step, {}, scene_routine=True)
+    if step in supported and not FIELDS[step]:
+        # A JSON skill without arguments: the manager's start_skill sends it by bare name.
+        return Skill(step, {})
     if not step.lstrip().startswith("{"):
         raise ValueError(f"Unavailable tool: {step}")
     args = json.loads(step)

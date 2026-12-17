@@ -45,6 +45,21 @@ assert run(dict(skill="pick", hand="right", object="gopizza", track="gopizza_2")
 assert calls[-1] == ("pick", dict(hand="right", object="gopizza", track="gopizza_2"))
 assert run(dict(skill="place", hand="left")) == "place"
 assert run(dict(skill="fold_arms")) == "fold_arms"
+# The manager forwards a JSON skill without arguments by bare name (manager_node.start_skill).
+for name in ("scan_object", "get_hand_state", "fold_arms"):
+    assert bind(name, {}).name == name
+try:
+    next(bind("get_hand_state", {}).run(live, {}, None))
+except StopIteration as done:
+    assert done.value == {"left": "empty"}
+else:
+    raise AssertionError("get_hand_state should finish without stepping")
+for name in ("move_to", "pick", "select_object"):  # skills with fields still need JSON
+    try:
+        bind(name, {})
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted bare {name}")
 
 for bad in (dict(skill="pick", hand="middle", object="cola"),
             dict(skill="pick", hand="right", object="mochi"),

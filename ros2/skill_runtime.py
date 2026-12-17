@@ -18,7 +18,7 @@ FIELDS = {
     "move_to_pose": {"side", "target"},
     "execute_trajectory": {"side", "trajectory"},
     "close_gripper": {"side"},
-    "groot_pick": {"target", "steps", "horizon", "port"},
+    "groot_pick": {"target", "steps", "horizon", "port", "refill_steps"},
 }
 
 
@@ -133,6 +133,7 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         args.setdefault("port", 5555)
         args.setdefault("horizon", 10)
         args.setdefault("steps", 150)
+        args.setdefault("refill_steps", None)
     if set(args) != FIELDS[name]:
         raise ValueError(f"{name} expects {sorted(FIELDS[name])}")
     if "side" in args and args["side"] not in ("left", "right"):
@@ -158,7 +159,9 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         if (not isinstance(args["target"], str) or not args["target"].startswith("cola")
                 or not all(type(args[k]) is int for k in ("steps", "horizon", "port"))
                 or not 1 <= args["port"] <= 65535 or args["steps"] < 1
-                or not 1 <= args["horizon"] <= 30):
+                or not 1 <= args["horizon"] <= 30
+                or (args["refill_steps"] is not None and (type(args["refill_steps"]) is not int
+                    or not 0 <= args["refill_steps"] < args["horizon"]))):
             raise ValueError("Expected a cola target, positive steps, horizon 1..30 and valid port")
     return Skill(name, args)
 

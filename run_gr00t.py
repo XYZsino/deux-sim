@@ -81,7 +81,7 @@ def play_chunks(steps, horizon, prefetch, submit, measure, execute):
     events = []
     while frame < steps:
         if pending is None and (active is None or (
-                frame >= next_switch - prefetch and next_switch < steps)):
+                next_switch - frame <= prefetch and next_switch < steps)):
             observed = frame
             started = perf_counter()
             pending = submit()
@@ -172,7 +172,20 @@ def live_request(live, socket, stopping, endpoint, **data):
         return reply
 
 
-def live_pick(live, target, steps, horizon, port, stopping):
+def completed_reply(reply):
+    yield from ()
+    return reply
+
+
+def refill_threshold(horizon, steps):
+    if steps is None:
+        return min(horizon - 1, max(1, int(0.4 * horizon)))
+    if not 0 <= steps < horizon:
+        raise ValueError("Expected 0 <= refill steps < horizon")
+    return steps
+
+
+def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
     """Execute the right-hand cola policy on the existing physics thread."""
     from handoff import ToolStopped
     from motion_primitives import Motion
@@ -198,19 +211,45 @@ def live_pick(live, target, steps, horizon, port, stopping):
         yield from live_request(live, socket, stopping, "reset")
         cameras, rigs, ids = policy_cameras(sim, target, stack)
         _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
-        for start in range(0, steps, horizon):
-            observation = observe()
-            reply = yield from live_request(live, socket, stopping, "get_action", observation=observation)
-            poses, fingers = action_chunk(reply)
-            chunk_start = sim.time
-            for index in range(min(horizon, steps - start)):
-                if stopping():
-                    raise ToolStopped()
-                apply(poses[index], fingers[index])
-                until = chunk_start + (index + 1) / 30
-                yield
-                while sim.time < until - 1e-8:
+        threshold = refill_threshold(horizon, refill_steps)
+        frame = 0
+        pending = None
+
+        def start_request():
+            return live_request(live, socket, stopping, "get_action", observation=observe())
+
+        try:
+            while frame < steps:
+                if pending is None:
+                    observed = frame
+                    pending = start_request()
+                reply = yield from pending
+                pending = None
+                poses, fingers = action_chunk(reply)
+                offset = frame - observed
+                count = min(horizon, len(poses) - offset, steps - frame)
+                chunk_start = sim.time
+                for index in range(count):
+                    if stopping():
+                        raise ToolStopped()
+                    remaining = count - index
+                    if pending is None and remaining <= threshold and frame + remaining < steps:
+                        observed = frame
+                        pending = start_request()
+                        # Send now, then consume buffered actions while the server predicts.
+                        try:
+                            next(pending)
+                        except StopIteration as ready:
+                            pending = completed_reply(ready.value)
+                    apply(poses[offset + index], fingers[offset + index])
+                    frame += 1
+                    until = chunk_start + (index + 1) / 30
                     yield
+                    while sim.time < until - 1e-8:
+                        yield
+        finally:
+            if pending is not None:
+                pending.close()
         lift = float(motion.data.body(target).xpos[2] - start_z)
         if lift <= .045 or target not in contacts(sim)["right"]:
             raise RuntimeError(f"GR00T pickup failed for {target}: lift={lift:.3f} m")
@@ -218,7 +257,7 @@ def live_pick(live, target, steps, horizon, port, stopping):
         return dict(target=target, lift_m=lift, target_contact=True)
 
 
-def rollout(layout, port, steps, horizon, stack, prefetch=0):
+def rollout(layout, port, steps, horizon, stack, prefetch=None):
     from scene import hand_contacts
 
     context = stack.enter_context(zmq.Context())
@@ -250,7 +289,7 @@ def rollout(layout, port, steps, horizon, stack, prefetch=0):
         apply(goal, fingers)
         sim.step_teleop()
 
-    queries, boundaries = play_chunks(steps, horizon, prefetch, submit, measure, execute)
+    queries, boundaries = play_chunks(steps, horizon, refill_threshold(horizon, prefetch), submit, measure, execute)
     lift = float(data.body(target).xpos[2] - start_z)
     contact = target in hand_contacts(sim)["right"]
     return dict(layout=layout, steps=steps, queries=queries, chunk_boundaries=boundaries, lift_m=lift,
@@ -263,10 +302,10 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=5555)
     parser.add_argument("--steps", type=int, default=150)
     parser.add_argument("--horizon", type=int, default=10)
-    parser.add_argument("--prefetch-steps", type=int, default=0,
+    parser.add_argument("--refill-steps", "--prefetch-steps", dest="prefetch_steps", type=int,
                         help="Request the next chunk this many control steps before handoff")
     args = parser.parse_args()
-    if not 0 <= args.prefetch_steps < args.horizon:
+    if args.prefetch_steps is not None and not 0 <= args.prefetch_steps < args.horizon:
         parser.error("Expected 0 <= prefetch-steps < horizon")
     if args.steps < 1 or not 1 <= args.horizon <= 30:
         parser.error("Expected positive steps and horizon in [1,30]")

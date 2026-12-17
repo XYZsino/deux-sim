@@ -1,0 +1,59 @@
+"""Controlled planner skills bind from JSON plan steps and dispatch to controlled_tools."""
+import json
+import sys
+from types import ModuleType, SimpleNamespace
+
+from skill_runtime import bind
+
+calls = []
+fake = ModuleType("controlled_tools")
+fake.scan_object = lambda sim, context, session: {"objects": {}}
+fake.get_hand_state = lambda sim, session: {"left": "empty"}
+fake.get_grasp_options = lambda sim, session, context, object, track: [object, track]
+
+
+def act(name):
+    def routine(sim, session, context, **args):
+        calls.append((name, args))
+        yield
+        return name
+    return routine
+
+
+for name in ("move_to", "fold_arms", "pick", "place"):
+    setattr(fake, name, act(name))
+sys.modules["controlled_tools"] = fake
+live = SimpleNamespace(sim="sim", session="session", ns={"delivery_context": {}})
+
+
+def run(step):
+    gen = bind(json.dumps(step), {}).run(live, {}, None)
+    try:
+        while True:
+            next(gen)
+    except StopIteration as done:
+        return done.value
+
+
+assert run(dict(skill="scan_object")) == {"objects": {}}
+assert run(dict(skill="get_hand_state")) == {"left": "empty"}
+assert run(dict(skill="get_grasp_options", object="cola")) == ["cola", None]
+assert run(dict(skill="move_to", dx=.03)) == "move_to" and calls[-1] == ("move_to", dict(dx=.03, dy=0., dz=0.))
+assert run(dict(skill="pick", hand="right", object="gopizza", track="gopizza_2")) == "pick"
+assert calls[-1] == ("pick", dict(hand="right", object="gopizza", track="gopizza_2"))
+assert run(dict(skill="place", hand="left")) == "place"
+assert run(dict(skill="fold_arms")) == "fold_arms"
+
+for bad in (dict(skill="pick", hand="middle", object="cola"),
+            dict(skill="pick", hand="right", object="mochi"),
+            dict(skill="pick", hand="right"),
+            dict(skill="move_to", dx=float("nan")),
+            dict(skill="move_to", dx=.1, yaw=1.),
+            dict(skill="place", hand="right", object="cola"),
+            dict(skill="scan_object", hand="right")):
+    try:
+        bind(json.dumps(bad), {})
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted {bad}")
+print("controlled skills ok")

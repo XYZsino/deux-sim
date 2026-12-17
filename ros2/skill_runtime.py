@@ -18,8 +18,18 @@ FIELDS = {
     "move_to_pose": {"side", "target"},
     "execute_trajectory": {"side", "trajectory"},
     "close_gripper": {"side"},
-    "groot_pick": {"target", "steps", "horizon", "port", "refill_steps"},
+    "pick_vla": {"target", "steps", "horizon", "port", "refill_steps"},
+    # Planner-facing skills from controlled_tools: look (no motion) and act from where the base stands.
+    "scan_object": set(),
+    "get_hand_state": set(),
+    "get_grasp_options": {"object", "track"},
+    "move_to": {"dx", "dy", "dz"},
+    "fold_arms": set(),
+    "pick": {"hand", "object", "track"},
+    "place": {"hand"},
 }
+CONTROLLED = {"scan_object", "get_hand_state", "get_grasp_options", "move_to", "fold_arms", "pick", "place"}
+CONTROLLED_OBJECTS = ("cola", "gopizza")  # primitive_pick.CALIBRATION keys
 
 
 def arm_names(side):
@@ -106,9 +116,19 @@ class Skill:
             return (yield from routines[self.name](live.sim, live.session))
         if self.name in TOOLS:
             return (yield from routines[self.name](live.sim, live.session, stopping=stopping))
-        if self.name == "groot_pick":
+        if self.name == "pick_vla":
             from run_gr00t import live_pick
             return (yield from live_pick(live, stopping=stopping, **self.args))
+        if self.name in CONTROLLED:
+            import controlled_tools as tools
+            sim, session, context = live.sim, live.session, live.ns["delivery_context"]
+            if self.name == "scan_object":
+                return tools.scan_object(sim, context, session)
+            if self.name == "get_hand_state":
+                return tools.get_hand_state(sim, session)
+            if self.name == "get_grasp_options":
+                return tools.get_grasp_options(sim, session, context, **self.args)
+            return (yield from getattr(tools, self.name)(sim, session, context, **self.args))
         from manipulation import motion_routine
         if self.name == "move_to_pose":
             return (yield from motion_routine(live, self.name, self.args, stopping))
@@ -129,15 +149,28 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
     name = args.pop("skill", None)
     if not isinstance(name, str) or name not in supported:
         raise ValueError("Unknown skill")
-    if name == "groot_pick":
+    if name == "pick_vla":
         args.setdefault("port", 5555)
         args.setdefault("horizon", None)
         args.setdefault("steps", 150)
         args.setdefault("refill_steps", None)
+    if name in ("get_grasp_options", "pick"):
+        args.setdefault("track", None)
+    if name == "move_to":
+        for k in ("dx", "dy", "dz"):
+            args.setdefault(k, 0.)
     if set(args) != FIELDS[name]:
         raise ValueError(f"{name} expects {sorted(FIELDS[name])}")
     if "side" in args and args["side"] not in ("left", "right"):
         raise ValueError("Expected left or right")
+    if "hand" in args and args["hand"] not in ("left", "right"):
+        raise ValueError("Expected hand left or right")
+    if "object" in args and args["object"] not in CONTROLLED_OBJECTS:
+        raise ValueError(f"Expected object in {CONTROLLED_OBJECTS}")
+    if "track" in args and not (args["track"] is None or isinstance(args["track"], str)):
+        raise ValueError("Expected track id string or null")
+    if name == "move_to" and not all(number(args[k]) for k in ("dx", "dy", "dz")):
+        raise ValueError("Expected finite dx, dy and dz")
     if "seconds" in args and not (number(args["seconds"]) and 0 < args["seconds"] <= 120):
         raise ValueError("Expected duration in (0,120] seconds")
     if name == "navigate_to" and not all(number(v) for v in args.values()):
@@ -155,7 +188,7 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         target_values(args["target"])
     if name == "execute_trajectory":
         trajectory_points(args["side"], args["trajectory"])
-    if name == "groot_pick":
+    if name == "pick_vla":
         if (not isinstance(args["target"], str) or not args["target"].startswith("cola")
                 or not all(type(args[k]) is int for k in ("steps", "port"))
                 or not 1 <= args["port"] <= 65535 or args["steps"] < 1

@@ -98,7 +98,7 @@ try:
     assert "measured" in results["0"] and "contacts" in results["2"]
 
     # No server on this isolated test port. Exercise a pending inference, then revoke it.
-    vla = json.dumps(dict(skill="groot_pick", target="cola", port=59194))
+    vla = json.dumps(dict(skill="pick_vla", target="cola", port=59194))
     tools = [f"{action}/{side}/{kind}" for action in ("pick", "align_pick", "place", "align_place", "grasp")
              for side in ("left", "right") for kind in ("cola", "gopizza")]
     send(n+6, [vla, *tools, "deliver_order"])

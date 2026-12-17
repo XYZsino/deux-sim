@@ -213,7 +213,7 @@ ROS_DOMAIN_ID=193 ./ros2/start --manager
 
 - 독립 Manager만 `/deux_sim/submit_plan`, `/deux_sim/sync_skill_list`, `/deux_sim/get_plan`을 제공하고 `plan_status`, `behavior_status`를 발행한다. 시뮬레이터는 Manager를 생성하지 않는다. Manager가 없거나 바쁘면 GUI Run 요청을 거절한다.
 - 별도 컨테이너 이름은 `${DEUX_ROS_CONTAINER:-deux-sim-ros}-manager`다. Manager에는 시뮬레이터 제어 소켓을 마운트하지 않는다. `${DEUX_RUN_DIR:-run}/behavior/plans.sqlite3`를 단일 소유 스레드에서 관리한다. 이전 `run/plans.sqlite3`는 자동 이전하지 않는다. 이전 기록만 보려면 대시보드에 `--run-dir run`을 지정한다.
-- 공통 실행기는 팔 `move_joints`와 `execute_trajectory`를 `FollowJointTrajectory`로 변환한다. 리프트 포함 `move_joints`, `move_wrist`, `move_to_pose`, `navigate_to`, `set_gripper`, `close_gripper`, `groot_pick`, 카페 도구 40종과 장면 루틴은 `/deux_sim/run_skill` 액션(`deux_sim_msgs/action/RunSimSkill`)으로 실행한다. 이 내부 액션은 Manager가 보낸 목표만 처리한다. 알 수 없는 단계나 잘못된 인자가 있으면 시작 전 전체 요청을 거절한다. 양팔 관절값은 `/arm/joint_states`, 모드는 `/state/status`, 시뮬레이터 세션과 접촉 정보는 `/deux_sim/tool_status`에서 읽는다. 이 실행 구성은 시뮬레이터 전용이다.
+- 공통 실행기는 팔 `move_joints`와 `execute_trajectory`를 `FollowJointTrajectory`로 변환한다. 리프트 포함 `move_joints`, `move_wrist`, `move_to_pose`, `navigate_to`, `set_gripper`, `close_gripper`, `pick_vla`, 카페 도구 40종과 장면 루틴은 `/deux_sim/run_skill` 액션(`deux_sim_msgs/action/RunSimSkill`)으로 실행한다. 이 내부 액션은 Manager가 보낸 목표만 처리한다. 알 수 없는 단계나 잘못된 인자가 있으면 시작 전 전체 요청을 거절한다. 양팔 관절값은 `/arm/joint_states`, 모드는 `/state/status`, 시뮬레이터 세션과 접촉 정보는 `/deux_sim/tool_status`에서 읽는다. 이 실행 구성은 시뮬레이터 전용이다.
 - Manager는 전체 계획을 검증하고 각 단계의 시작, 기한, 결과, 취소, 인계 및 SQLite 기록을 담당한다. 시뮬레이터는 한 번에 한 단계의 Generator를 실행하고 결과와 cuRobo·VLA 진행 상태를 반환한다. 두 액션은 같은 실행 슬롯을 사용한다.
 - GUI Run, Task Manager Simulator, ROS 계획 서비스 모두 Manager의 `skill_runtime.execute_step`에서 복합 동작을 분해한다. `deliver_order`가 시작될 때마다 Manager가 `RunSimSkill`의 내부 요청 `delivery/snapshot`으로 주문량, 재고, 트레이 수량을 읽는다. `composites.delivery_steps`가 부족한 품목, 사용할 손, 순서를 결정한다. 시뮬레이터는 해당 계획과 세션의 인식 정보와 파지 상태를 유지하면서 요청받은 한 단계만 실행한다. `skill_timeout_sec`는 상태 조회 및 하위 동작마다 새로 적용한다.
 - `/deux_sim/grasp` 및 집기 Trigger도 Manager에 한 단계 계획을 제출한다. Trigger 응답의 음수 `serial`은 시뮬레이터 스크립트와 구별하는 번호다. 장기 이력과 선점 결과는 함께 반환한 `episode_id`, `plan_id`로 `get_plan`에서 조회한다. 나머지 개별 도구 서비스와 직접 CLI 재생은 기존 경로를 유지한다.
@@ -293,10 +293,17 @@ steps = [
 | execute_trajectory | side, trajectory (JointTrajectory) |
 | set_gripper | side, close (boolean) |
 | close_gripper | side |
-| groot_pick | target (콜라 인스턴스), steps (기본 150), horizon (1~30, 기본 10), port (기본 5555) |
+| pick_vla | target (콜라 인스턴스), steps (기본 150), horizon (생략 시 첫 모델 응답의 행동 개수), refill_steps (생략 시 horizon의 40%), port (기본 5555) |
+| scan_object | 없음. 머리 카메라로 본 선반 물체(월드·로봇 기준 좌표)와 손 상태 |
+| get_hand_state | 없음. 손별 holding / empty / dropped |
+| get_grasp_options | object (cola, gopizza), track (생략 가능). 손별 사용 가능 여부와 서야 할 위치 |
+| move_to | dx, dy (로봇 기준 앞·왼쪽 m), dz (리프트 m). 생략하면 0 |
+| fold_arms | 없음. 빈 팔을 카메라 시야 밖으로 접음 |
+| pick | hand, object (cola, gopizza), track (생략 가능). 몸통은 움직이지 않음 |
+| place | hand. 손이 이미 트레이 위에 있어야 함 (미검증) |
 
 GR00T는 호스트에 `requirements-policy.txt`를 설치하고 로컬 `gr00t_policy/server`를 실행한 뒤
-`json.dumps(dict(skill="groot_pick", target="cola"))`로 요청한다. 현재 장면의 우측 팔과 손을
+`json.dumps(dict(skill="pick_vla", target="cola"))`로 요청한다. 현재 장면의 우측 팔과 손을
 사용하므로 정면 카메라에 해당 캔이 보이고 양손이 비어 있어야 한다. 추론 대기 중에도 시뮬레이션이
 진행된다. 마지막에 오른손 접촉과 4.5 cm 초과 상승을 함께 확인한다.
 

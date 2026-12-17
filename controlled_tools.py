@@ -8,15 +8,14 @@ Act (skills a plan calls; play as routines):
     move_to            move by dx forward / dy left (m, robot frame) and raise/lower the lift by dz
     fold_arms          fold the free arms out of the head camera's view (holding arms stay put)
     pick               primitive grasp from where the base stands, with a chosen hand
-    pick_vla           GR00T VLA grasp from where the base stands (right-hand cola only)
     place              lower and release the held item where the hand already is (untested)
 
 `pick` does not move the base, so the planner (not the skill) decides between move_to, switching
-hands, or picking where it stands.
+hands, or picking where it stands. The VLA grasp is the `pick_vla` plan skill (run_gr00t.live_pick).
 
 Perception uses robot-side signals only: objects from the head RGB-D camera, hand state from grasp
 memory + finger encoders. Sim contact truth remains only as the motion safety net in pick (and in
-the untested place and pick_vla success checks).
+the untested place).
 
 Live use (scene file names are in scope):
     ./ctl eval "from controlled_tools import *; scan_object(sim, delivery_context, session)"
@@ -24,7 +23,6 @@ Live use (scene file names are in scope):
 Motion tools must be played as routines (`ctl eval` alone does not step physics):
     ./ctl eval "from controlled_tools import *; routines['p'] = lambda sim, session: pick(sim, session, delivery_context, 'right', 'cola')"
     ./ctl play p --wait
-`pick_vla` additionally needs a GR00T policy server on --port (see README, gr00t_policy/server).
 """
 import mujoco
 import numpy as np
@@ -254,99 +252,6 @@ def place(sim, session, context, hand):
     with Motion(sim, session, hand) as motion:
         prior = tray_items(sim, context["kinds"], context["tray"], context["hand_contacts"])
         yield from release(motion, hand, held[0], context, prior)
-
-
-# The released checkpoint (gr00t_policy/server) was trained on right-hand cola only.
-VLA_SKILLS = {("right", "cola"): "Pick up the coke can."}
-VLA_HZ = 30  # the policy's control rate; actions are held in sim time, whatever the scene's control_hz
-
-
-def pick_vla(sim, session, context, hand, object, track=None, *, port=5555, steps=150, horizon=10):
-    """GR00T pickup in the live scene, from wherever the base stands (mirrors run_gr00t.rollout).
-
-    Loop: render cameras + green target box -> server returns 30 absolute wrist poses and finger goals
-    -> execute the first `horizon` at 30 Hz via IK -> observe again. Success = contact and > 4.5 cm lift."""
-    import zmq
-    from camera_models import rgb_render_spec, sensor_rgb
-    from policy_io import bbox_image, predict, request, rotation_matrix, wrist_pose
-    from ros2.deux_sim_io import CAMERAS
-
-    if (hand, object) not in VLA_SKILLS:
-        raise ValueError(f"No VLA checkpoint for {hand} {object}; available: {sorted(VLA_SKILLS)}")
-    contacts = context["hand_contacts"]
-    if contacts(sim)[hand]:
-        raise RuntimeError(f"{hand} hand already holds {contacts(sim)[hand]}")
-    _, position = _pick_target(sim, context, hand, object, track)
-    data = sim.pipeline.solver.mj_data
-    # Tracker ids are not body names: the body for the box prompt is the nearest item of that object.
-    body = min((n for n, k in context["kinds"].items() if k == object),
-               key=lambda n: np.linalg.norm(data.body(n).xpos - position))
-    ids = [i for i, label in sim.scene.handles.segmentation_names().items() if label == body]
-    model = sim.pipeline.solver.mj_model
-    joints = model.actuator_trnid[:, 0]
-    coords = model.jnt_qposadr[joints]
-    arm, fingers = (slice(18, 25), slice(25, 32)) if hand == "right" else (slice(4, 11), slice(11, 18))
-    wrist_id = model.body(f"deux_{hand}_arm_hand").id
-    finger_limits = model.jnt_range[joints[fingers]]
-
-    from dataclasses import replace
-    cameras = [replace(sim._camera_for(name), channels=("rgb", "depth", "seg") if i == 0 else ("rgb",))
-               for i, name in enumerate(CAMERAS)]  # same rig as collect_episode.open_layout
-    rigs = [sim.make_renderer("gl", cameras=[rgb_render_spec(cam)], msaa=0) for cam in cameras]
-    socket = zmq.Context.instance().socket(zmq.REQ)
-    socket.setsockopt(zmq.RCVTIMEO, 120000)
-    socket.setsockopt(zmq.SNDTIMEO, 10000)
-    socket.setsockopt(zmq.LINGER, 0)
-    socket.connect(f"tcp://127.0.0.1:{port}")
-    try:
-        request(socket, "reset")
-        with Motion(sim, session, hand) as motion:
-            start_z = float(data.body(body).xpos[2])
-            prompt = None
-            frame = 0
-            while frame < steps:
-                mujoco.mj_kinematics(model, data)
-                views = {cam.name: rig.render(sim.state)[cam.name] for cam, rig in zip(cameras, rigs)}
-                rgb = {cam.name: sensor_rgb(cam, np.asarray(views[cam.name]["rgb"])[..., :3]) for cam in cameras}
-                if prompt is None:
-                    prompt, box = bbox_image(rgb[CAMERAS[0]], np.asarray(views[CAMERAS[0]]["seg"]), ids, outline="lime")
-                    if box is None:
-                        raise RuntimeError(f"{body} is not visible in {CAMERAS[0]}")
-                rgb["zed2i_left_bbox_prompt"] = prompt
-                q = data.qpos[coords]
-                state = {f"{hand}_arm": q[arm], f"{hand}_hand": q[fingers], f"{hand}_eef": wrist_pose(data)}
-                obs = dict(video={k: v[None, None].copy() for k, v in rgb.items()},
-                           state={k: v.astype("float32")[None, None] for k, v in state.items()},
-                           language={"annotation.human.task_description": [[VLA_SKILLS[hand, object]]]})
-                poses, fingers = predict(socket, obs)  # blocks; physics waits, as in run_gr00t's default
-                for goal, finger in zip(poses[:horizon], fingers[:horizon]):
-                    base = data.body("deux_base_link")
-                    basis = base.xmat.reshape(3, 3)
-                    goal_q = solve_wrist_ik(model, data, joints[arm], wrist_id, base.xpos + basis @ goal[:3],
-                                            basis @ rotation_matrix(goal[3:]), closest=True)
-                    motion.values[motion.arm] = goal_q
-                    motion.values[motion.fingers] = np.clip(finger, *finger_limits.T)
-                    motion.ctrl.assign(motion.values)
-                    until = sim.time + 1. / VLA_HZ
-                    while sim.time < until - 1e-9:
-                        yield
-                    frame += 1
-                    if frame >= steps:
-                        break
-            lift = float(data.body(body).xpos[2] - start_z)
-            held = body in contacts(sim)[hand]
-            print(f"pick_vla {body} with {hand}: lift {lift:.3f} m, contact {held}", flush=True)
-            if not (held and lift > .045):
-                raise RuntimeError(f"VLA pickup of {body} failed: lift {lift:.3f} m, contact {held}")
-            panel = session.arms[hand]
-            panel.gripper = HeldGripper(panel, motion.values)
-            panel.gripper.item = object  # grasp memory, read back by get_hand_state
-            panel.grip_request = 1.
-            return body
-    finally:
-        socket.close()
-        for rig in rigs:
-            rig.close()
 
 
 TRAVEL_LIFT = -.005  # primitive_pick travels at dock lift + 0.10 m

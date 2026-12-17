@@ -49,8 +49,10 @@ class Motion:
     def measured(self, indices):
         return self.data.qpos[self.model.jnt_qposadr[self.joint_ids[indices]]].copy()
 
-    def move(self, indices, goals, seconds, *, check=None, tolerance=None):
-        """Interpolate drive targets; contact-limited motions may supply their own stop check."""
+    def move(self, indices, goals, seconds, *, check=None, tolerance=None, bend=None, windows=None):
+        """Interpolate targets with an optional quadratic Bézier control point or
+        per-joint start/end fractions (two rows). Keep the lift linear.
+        """
         indices = np.atleast_1d(indices)
         goals = np.atleast_1d(np.asarray(goals, dtype=float))
         if (indices.ndim != 1 or not np.issubdtype(indices.dtype, np.integer)
@@ -64,13 +66,32 @@ class Motion:
         limited = self.model.jnt_limited[joints].astype(bool)
         if np.any(limited & ((goals < limits[:, 0] - 1e-5) | (goals > limits[:, 1] + 1e-5))):
             raise ValueError(f"Drive target outside joint range: {indices.tolist()}, {goals.tolist()}")
+        if bend is not None or windows is not None:
+            if self.axes[3] in indices or (bend is not None and windows is not None):
+                raise ValueError("Use one trajectory profile on non-lift joints only")
+        if bend is not None:
+            bend = np.asarray(bend, dtype=float)
+            if (bend.shape != goals.shape or not np.isfinite(bend).all()
+                    or np.any(limited & ((bend < limits[:, 0]) | (bend > limits[:, 1])))):
+                raise ValueError("Invalid joint control point")
+        if windows is not None:
+            windows = np.asarray(windows, dtype=float)
+            if (windows.shape != (2, len(indices)) or not np.isfinite(windows).all()
+                    or np.any(windows[0] < 0) or np.any(windows[1] > 1) or np.any(windows[0] >= windows[1])):
+                raise ValueError("Invalid joint timing windows")
         if tolerance is not None and (not np.all(np.isfinite(tolerance)) or np.any(np.asarray(tolerance) < 0)):
             raise ValueError("Expected finite nonnegative tracking tolerance")
         start = self.values[indices].copy()
         steps = max(1, int(np.ceil(seconds*self.hz)))
         for i in range(1, steps + 1):
             t = i / steps
-            self.values[indices] = start + (goals-start) * np.where(indices == self.axes[3], t, t*t*(3-2*t))
+            if windows is not None:
+                t = np.clip((t - windows[0]) / (windows[1] - windows[0]), 0., 1.)
+            u = t*t*(3-2*t)
+            if bend is not None:
+                self.values[indices] = (1-u)**2*start + 2*u*(1-u)*bend + u*u*goals
+            else:
+                self.values[indices] = start + (goals-start) * np.where(indices == self.axes[3], t, u)
             self.ctrl.assign(self.values)
             yield
             if check:

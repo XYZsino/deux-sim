@@ -57,6 +57,13 @@ def check():
         pass
     assert np.allclose(samples, [.04, .08, .12, .16, .20])
     assert np.allclose(motion.measured([0, 1]), [.2, -.1])
+    path = [motion.values[1:3].copy() for _ in motion.move([1, 2], [.1, 0], .4, bend=[0, .4])]
+    assert np.allclose(path[1], [0, .2]) and np.allclose(path[-1], [.1, 0])
+    path = [motion.values[1:3].copy() for _ in motion.move([1, 2], [.5, .5], .4, windows=[[0, .5], [.5, 1]])]
+    assert np.allclose(path[1], [.5, 0]) and np.allclose(path[-1], [.5, .5])
+    for kwargs in [dict(bend=[2]), dict(windows=[[.5], [.5]]), dict(windows=[[0], [np.nan]])]:
+        with np.testing.assert_raises(ValueError):
+            list(motion.move(1, .2, .4, **kwargs))
     try:
         list(motion.move(0, 2, .2))
     except ValueError:

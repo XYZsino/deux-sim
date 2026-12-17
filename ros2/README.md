@@ -297,9 +297,10 @@ steps = [
 | scan_object | 없음. 머리 카메라로 본 선반 물체(월드·로봇 기준 좌표)와 손 상태 |
 | get_hand_state | 없음. 손별 holding / empty / dropped |
 | get_grasp_options | object (cola, gopizza), track (생략 가능). 손별 사용 가능 여부와 서야 할 위치 |
+| select_object | object (cola, gopizza), x, y (계획 때 본 월드 좌표 m). 3 cm 안의 같은 종류 물체를 새 스캔에서 찾아 집을 대상으로 정한다. 손별 시연 분포(평균, 최대 편차)와 그 안에 있는지(in_distribution)를 돌려준다 |
 | move_to | dx, dy (로봇 기준 앞·왼쪽 m), dz (리프트 m). 생략하면 0 |
 | fold_arms | 없음. 빈 팔을 카메라 시야 밖으로 접음 |
-| pick | hand, object (cola, gopizza), track (생략 가능). 몸통은 움직이지 않음 |
+| pick | hand, object (cola, gopizza), track (생략 가능). 몸통은 움직이지 않음. track이 없으면 select_object로 정한 같은 종류 물체를 집는다 |
 | place | hand. 손이 이미 트레이 위에 있어야 함 (미검증) |
 
 GR00T는 호스트에 `requirements-policy.txt`를 설치하고 로컬 `gr00t_policy/server`를 실행한 뒤

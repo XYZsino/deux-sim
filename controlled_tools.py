@@ -4,6 +4,7 @@ Look (build the planner's context; no motion):
     scan_object        shelf items the head camera sees, in world and robot-base coordinates
     get_hand_state     per hand: holding (what) / empty / dropped
     get_grasp_options  per hand: free? reachable from here? where to stand if not?
+    select_object      the item of a kind at a planned world spot; per hand, is it inside the demo spread?
 Act (skills a plan calls; play as routines):
     move_to            move by dx forward / dy left (m, robot frame) and raise/lower the lift by dz
     fold_arms          fold the free arms out of the head camera's view (holding arms stay put)
@@ -24,6 +25,8 @@ Motion tools must be played as routines (`ctl eval` alone does not step physics)
     ./ctl eval "from controlled_tools import *; routines['p'] = lambda sim, session: pick(sim, session, delivery_context, 'right', 'cola')"
     ./ctl play p --wait
 """
+from functools import lru_cache
+
 import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -133,19 +136,83 @@ def scan_object(sim, context, session=None):
     return scene
 
 
-def _pick_target(sim, context, hand, object, track=None):
-    """World XYZ of `track`, or of the `object` item nearest to the given hand's wrist."""
+SELECT_RADIUS_M = .03  # calibration knob: how far an item may sit from its planned spot and still be that item
+
+
+def _nearest(objects, object, spot):
+    """Scan name of the `object` item nearest the world (x, y) `spot`, and its distance."""
+    candidates = [t for t, o in objects.items() if o["kind"] == object]
+    if not candidates:
+        raise RuntimeError(f"No {object} visible to the head camera")
+    distance = {t: float(np.linalg.norm(np.array(objects[t]["world"][:2]) - spot[:2])) for t in candidates}
+    track = min(candidates, key=distance.get)
+    return track, distance[track]
+
+
+def _pick_target(sim, context, hand, object, track=None, near=None):
+    """World XYZ of `track`, of the `object` item within SELECT_RADIUS_M of the world spot `near`,
+    or of the `object` item nearest to the given hand's wrist."""
     objects = scan_object(sim, context)["objects"]
     if track is not None:
         if track not in objects:
             raise RuntimeError(f"{track} is not visible to the head camera")
         return track, np.array(objects[track]["world"])
-    candidates = [t for t, o in objects.items() if o["kind"] == object]
-    if not candidates:
-        raise RuntimeError(f"No {object} visible to the head camera")
+    if near is not None:
+        track, distance = _nearest(objects, object, np.asarray(near))
+        if distance > SELECT_RADIUS_M:
+            raise RuntimeError(f"The selected {object} is gone: nearest {track} is {distance:.3f} m from it")
+        return track, np.array(objects[track]["world"])
     wrist = sim.pipeline.solver.mj_data.body(f"deux_{hand}_arm_hand").xpos
-    track = min(candidates, key=lambda t: np.linalg.norm(np.array(objects[t]["world"]) - wrist))
+    track, _ = _nearest(objects, object, wrist)
     return track, np.array(objects[track]["world"])
+
+
+@lru_cache(maxsize=None)
+def _demo_offsets(origin_xy):
+    """Per (hand, object): base-frame (forward, left) of the item at the start of each packaged demonstration."""
+    from pick_tools import catalog
+
+    offsets = {}
+    for key, entries in catalog().items():
+        rows = []
+        for folder, pos, _, _ in entries:
+            with np.load(folder) as steps:
+                x, y, yaw = steps["joint_q"][0][:3]  # deux_cafe_base_x, _y, _yaw (relative to the scene origin)
+            dx, dy = pos[:2] - np.asarray(origin_xy) - [x, y]
+            c, s = np.cos(-yaw), np.sin(-yaw)
+            rows.append([c*dx - s*dy, s*dx + c*dy])
+        offsets[key] = np.array(rows)
+    return offsets
+
+
+def grasp_distribution(context, hand, object):
+    """Where the demonstrations held the item, in the base frame: mean and the largest deviation per axis."""
+    rows = _demo_offsets(tuple(float(v) for v in context["origin"][:2]))[hand, object]
+    mean = rows.mean(axis=0)
+    return dict(mean=np.round(mean, 4).tolist(), half_width=np.round(np.abs(rows - mean).max(axis=0), 4).tolist(),
+                demos=len(rows))
+
+
+def select_object(sim, session, context, object, x, y):
+    """Find the `object` item at the planned world spot (x, y) in a fresh scan and make it the pick target.
+
+    Scan names (cola, cola_2, ...) can swap between scans; the world spot does not, so a plan names an
+    item by kind + where it saw it. `in_distribution` tells, per hand, whether the item already sits
+    inside the demonstrations' base-frame spread, i.e. whether move_to put the robot where it was trained."""
+    objects = scan_object(sim, context)["objects"]
+    track, distance = _nearest(objects, object, np.array([x, y]))
+    if distance > SELECT_RADIUS_M:
+        raise RuntimeError(f"No {object} within {SELECT_RADIUS_M} m of ({x}, {y}): nearest {track} is {distance:.3f} m away")
+    item = objects[track]
+    session.selected_object = dict(object=object, world=item["world"])  # read back by pick
+    base = np.array(item["base"])
+    hands = {}
+    for hand in HANDS:
+        spread = grasp_distribution(context, hand, object)
+        inside = np.abs(base - spread["mean"]) <= spread["half_width"]
+        hands[hand] = dict(spread, in_distribution=bool(inside.all()))
+    return dict(object=object, track=track, world=item["world"], base=item["base"],
+                moved_m=round(distance, 4), hands=hands)
 
 
 def _reaches(sim, hand, object, position):
@@ -188,14 +255,17 @@ def get_grasp_options(sim, session, context, object, track=None):
 
 
 def pick(sim, session, context, hand, object, track=None):
-    """Primitive pickup from the current base and lift: preshape, touch, pinch, raise. The other hand may hold an item."""
+    """Primitive pickup from the current base and lift: preshape, touch, pinch, raise. The other hand may hold an item.
+    Without `track` it takes the item select_object chose (if of this kind), else the one nearest the wrist."""
     calibration = CALIBRATION[hand, object]
     contacts = context["hand_contacts"]
     other = "left" if hand == "right" else "right"
     state = get_hand_state(sim, session)[hand]
     if state["status"] == "holding":
         raise RuntimeError(f"{hand} hand already holds {state['item']}")
-    target, position = _pick_target(sim, context, hand, object, track)
+    selected = getattr(session, "selected_object", None)
+    near = selected["world"] if track is None and selected and selected["object"] == object else None
+    target, position = _pick_target(sim, context, hand, object, track, near)
     with Motion(sim, session, hand) as motion:
         other_items = list(contacts(sim)[other])
 
@@ -236,6 +306,8 @@ def pick(sim, session, context, hand, object, track=None):
         panel.gripper = HeldGripper(panel, motion.values)
         panel.gripper.item = object  # grasp memory, read back by get_hand_state
         panel.grip_request = 1.
+        if near is not None:
+            session.selected_object = None  # the selected item left the shelf
         print(f"pick: {target} ({object}) held by {hand}", flush=True)
         return target
 

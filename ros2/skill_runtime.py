@@ -23,12 +23,14 @@ FIELDS = {
     "scan_object": set(),
     "get_hand_state": set(),
     "get_grasp_options": {"object", "track"},
+    "select_object": {"object", "x", "y"},
     "move_to": {"dx", "dy", "dz"},
     "fold_arms": set(),
     "pick": {"hand", "object", "track"},
     "place": {"hand"},
 }
-CONTROLLED = {"scan_object", "get_hand_state", "get_grasp_options", "move_to", "fold_arms", "pick", "place"}
+CONTROLLED = {"scan_object", "get_hand_state", "get_grasp_options", "select_object", "move_to", "fold_arms",
+              "pick", "place"}
 CONTROLLED_OBJECTS = ("cola", "gopizza")  # primitive_pick.CALIBRATION keys
 
 
@@ -128,6 +130,8 @@ class Skill:
                 return tools.get_hand_state(sim, session)
             if self.name == "get_grasp_options":
                 return tools.get_grasp_options(sim, session, context, **self.args)
+            if self.name == "select_object":
+                return tools.select_object(sim, session, context, **self.args)
             return (yield from getattr(tools, self.name)(sim, session, context, **self.args))
         from manipulation import motion_routine
         if self.name == "move_to_pose":
@@ -171,6 +175,8 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         raise ValueError("Expected track id string or null")
     if name == "move_to" and not all(number(args[k]) for k in ("dx", "dy", "dz")):
         raise ValueError("Expected finite dx, dy and dz")
+    if name == "select_object" and not (number(args["x"]) and number(args["y"])):
+        raise ValueError("Expected finite world x and y")
     if "seconds" in args and not (number(args["seconds"]) and 0 < args["seconds"] <= 120):
         raise ValueError("Expected duration in (0,120] seconds")
     if name == "navigate_to" and not all(number(v) for v in args.values()):

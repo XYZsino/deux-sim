@@ -200,7 +200,7 @@ def register(controller, current, plan, skills):
 
 
 def complete_cancel(controller):
-    """Only called after the remote goal reached a terminal state."""
+    """Apply the pending revision once the driver confirms no previous goal remains."""
     plan, skills = controller.pending_plan
     controller.pending_plan = None
     if skills:

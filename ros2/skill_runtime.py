@@ -1,4 +1,4 @@
-"""Bind plan steps without starting a second simulator script."""
+"""Bind and expand plan steps in the manager. Run one simulator routine per skill goal."""
 from dataclasses import dataclass
 from contextlib import contextmanager
 from uuid import uuid4

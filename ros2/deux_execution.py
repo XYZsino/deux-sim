@@ -24,11 +24,11 @@ class SkillDriver(Protocol):
         ...
 
     def start_skill(self, skill, plan_id):
-        """Validate physical limits and start a tracked goal. Return its unique handle."""
+        """Dispatch one validated skill and return its goal token. The controller checks physical limits."""
         ...
 
     def finished(self, goal) -> bool:
-        """True only for confirmed success of this goal. Raise on failure."""
+        """Return True on successful termination, including a checkpoint handoff. Raise on failure."""
         ...
 
     def stop(self) -> bool:
@@ -128,7 +128,7 @@ class DeuxExecution:
             self._stop_driver()
 
     def reset_after_inspection(self):
-        """Explicit operator recovery only. Never replay a previous motion."""
+        """Start a fresh episode after a verified scene reset or operator recovery. Never replay motion."""
         if self.active is not None:
             raise RuntimeError("Stop the active plan before recovery")
         self._ready()

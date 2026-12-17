@@ -1,4 +1,4 @@
-"""Single-writer execution journal. All mutations run on the owner thread."""
+"""Single-writer execution journal. All plan mutations run on the manager executor thread."""
 import json
 import sqlite3
 import time

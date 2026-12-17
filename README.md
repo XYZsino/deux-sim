@@ -101,7 +101,7 @@ MUJOCO_GL=egl .venv/bin/python run_gr00t.py --layout layout_1/right_cola --steps
 
 정면과 두 손목 RGB는 매 요청마다 갱신하고, 초록 bbox가 있는 첫 정면 영상은 고정한다. 모델은 오른팔·손가락 7축씩과 base 기준 손목 `xyz + rot6d`를 관측한다. 서버는 30스텝의 절대 EE 자세와 손가락 목표를 반환한다. 클라이언트는 앞의 `--horizon`개만 IK와 관절 제어로 실행한 뒤 다시 관측한다. 마지막 JSON의 `queries`는 실제 추론 횟수, `lift_m`는 캔 높이 변화다. 마지막에 캔이 오른손과 접촉하고 4.5 cm 넘게 들렸을 때 `success`가 참이다.
 
-기본 실행은 추론 응답을 기다리는 동안 물리를 정지한다. 비동기 실행 예시인 `--horizon 20 --prefetch-steps 5`는 15스텝을 실행한 뒤 추론을 요청한다. 20스텝에서 응답이 준비되면 교체하고, 늦으면 기존 30스텝 청크의 남은 명령을 계속 사용한다. 기존 청크가 소진되면 시뮬레이션은 기다린다. 새 청크에서 건너뛰는 인덱스는 관측 이후 실제 실행한 스텝 수이며, 유효한 명령이 없으면 새 관측으로 재요청한다. 결과 JSON의 `chunk_boundaries`에는 관측·교체 프레임, 건너뛴 스텝 수, 직전 명령, 실측 손목, 기존 청크의 다음 목표, 새 청크의 첫 실행 목표가 담긴다. 자세는 베이스 기준 xyz(m)와 rot6d 순서다.
+독립 실행하는 `run_gr00t.py`의 기본 모드는 추론 응답을 기다리는 동안 물리를 정지한다. Manager의 `groot_pick`은 응답을 기다리는 동안 시뮬레이션을 진행한다. 비동기 실행 예시인 `--horizon 20 --prefetch-steps 5`는 15스텝을 실행한 뒤 추론을 요청한다. 20스텝에서 응답이 준비되면 교체하고, 늦으면 기존 30스텝 청크의 남은 명령을 계속 사용한다. 기존 청크가 소진되면 시뮬레이션은 기다린다. 새 청크에서 건너뛰는 인덱스는 관측 이후 실제 실행한 스텝 수이며, 유효한 명령이 없으면 새 관측으로 재요청한다. 결과 JSON의 `chunk_boundaries`에는 관측·교체 프레임, 건너뛴 스텝 수, 직전 명령, 실측 손목, 기존 청크의 다음 목표, 새 청크의 첫 실행 목표가 담긴다. 자세는 베이스 기준 xyz(m)와 rot6d 순서다.
 
 정책이 도달하기 어려운 자세를 내면 클라이언트는 IK 반복 중 관절 한계 안에서 잔차가 가장 작았던 해를 적용한다. 기존 수동 조작 도구의 IK는 도달 오차가 크면 오류를 반환한다.
 
@@ -114,7 +114,7 @@ DGX Spark에서 실제 가중치로 150스텝씩 실행했다. `layout_1/right_c
 ```bash
 seed=$RANDOM
 echo "$seed"
-DEUX_ORDER_SEED=$seed ./ctl --run-dir "$PWD/run/order-$seed" up --scene "$PWD/scene.py" --port 8932
+DEUX_ORDER_SEED=$seed ./ctl --run-dir "$PWD/run/order-$seed" up --scene "$PWD/scene.py" --port 9142
 ./ctl --run-dir "$PWD/run/order-$seed" eval 'order["counts"]'
 ./ctl --run-dir "$PWD/run/order-$seed" play deliver_order --wait
 ./ctl --run-dir "$PWD/run/order-$seed" quit
@@ -151,7 +151,9 @@ DEUX_ORDER_FILE=order-4x3.json ./ctl --run-dir "$PWD/run/display-4x3" up --scene
 
 ## 시뮬레이션 검증 결과
 
-기본 카페 장면에서 ROS 2 서비스로 확인한 결과다. 각 손과 물체에 대해 복합 동작 `grasp`와 개별 단계 `align_pick → pick → align_place → place`를 각각 초기 상태에서 실행했다.
+기본 3열 진열에서 GUI **Run deliver_order**는 고피자 2개와 콜라 2개를 배달한다. 하위 단계 29개와 최종 트레이 상태는 [전체 배달 검사](tests/check_gui_delivery.py)로 검증한다.
+
+아래 표는 개별 ROS 2 서비스에 대한 기존 검증 기록이다. 각 손과 물체에 대해 복합 동작 `grasp`와 개별 단계 `align_pick → pick → align_place → place`를 각각 초기 상태에서 실행했다.
 
 | 물체 | 왼손 | 오른손 |
 |---|---|---|
@@ -169,10 +171,10 @@ PYTHONPATH=.:ros2 .venv/bin/python tests/check_plan_executor.py
 
 ## 구성
 
-- `scene.py`, `order.json`, `assets/`, `ref/`는 장면, 초기 배치, 로봇 모델과 카메라 보정값이다.
+- `scene.py`가 기본 주문 `order.json`의 수량과 진열 템플릿 `order-cans-4x3-pizzas-1x4.json`으로 초기 배치를 만든다. 로봇 모델과 카메라 보정값은 `assets/`, `ref/`에 있다.
 - [도구 카탈로그](ros2/tool_catalog.py)가 GUI와 ROS에서 쓰는 20개 도구 ID를 정의한다. [집기](pick_tools.py)와 [놓기](place_tools.py) 루틴이 시뮬레이터의 관절 목표와 접촉 상태를 다룬다.
 - `skills/`에는 지시문당 100개씩 총 400개의 30 Hz 제어 궤적과 정렬용 초기 관절값이 있다. `layouts/`에는 GUI용 24개 재생 동작이 있다.
 - `robosimstudio_real2sim_agent/`는 GUI 폴더와 ROS 제어에 필요한 로컬 변경을 포함한 라이브 서버다. 물리 엔진은 requirements.txt의 RoboSimStudio 리비전을 사용한다.
-- `ros2/`에는 Jazzy 브리지와 DEUX 사용자 정의 메시지가 있다. Docker를 사용할 수 있는 환경에서 GUI를 먼저 열고 별도 터미널에서 `./ros2/start`를 실행한다. 기본 ROS_DOMAIN_ID는 80이다. 토픽 및 서비스는 [ROS 사용법](ros2/README.md)을 참고한다.
+- `ros2/`에는 독립 Behavior Manager, Jazzy 브리지, DEUX 사용자 정의 메시지와 관제 웹 서버가 있다. Docker를 사용할 수 있는 환경에서 GUI를 먼저 열고 별도 터미널에서 `./ros2/start`를 실행한다. 기본 ROS_DOMAIN_ID는 80이다. 토픽 및 서비스는 [ROS 사용법](ros2/README.md)을 참고한다.
 
 원본 RGB·depth·MCAP 데이터셋과 이전 실험용 스크립트는 배포 범위에서 제외했다. 실행 중 생성되는 URDF, 소켓과 로그는 run/에 기록한다. 라이선스와 고지는 [LICENSE](LICENSE)와 [NOTICE](NOTICE)를 참고한다. 로봇·카메라 모델의 출처와 확인이 필요한 자산은 [배포 자산 목록](assets/PROVENANCE.md)에 정리했다.

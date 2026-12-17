@@ -1,4 +1,4 @@
-"""ROS Jazzy topic interface for the running DEUX GUI."""
+"""Bridge simulator topics, direct services, GUI revisions and the shared ROS action slot."""
 from functools import partial
 import json
 import math

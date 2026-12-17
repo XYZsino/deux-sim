@@ -1,4 +1,4 @@
-"""Read-only local dashboard for a DEUX run directory and ROS bridge."""
+"""Read the plan journal and ROS status. Store heartbeat gaps separately in dashboard.sqlite3."""
 import argparse
 from collections import deque
 from contextlib import closing

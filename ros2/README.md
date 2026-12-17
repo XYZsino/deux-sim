@@ -1,6 +1,6 @@
 # DEUX 라이브 GUI와 ROS 2
 
-Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인은 80이다. 같은 장면을 GUI에서 조작하거나 ROS에서 명령을 보낼 수 있다. 일시정지하면 일반 물리 스텝이 멈춘다. GUI나 ROS에서 도구를 실행하면 완료될 때까지 해당 루틴에 필요한 스텝이 진행된다.
+ROS 2 Jazzy의 `/deux_sim` 브리지가 시뮬레이터와 연결된다. 독립 노드 `/deux_behavior_manager`가 계획을 관리하고 브리지에 액션 목표를 보낸다. 기본 도메인은 80이다. 같은 장면을 GUI에서 조작하거나 ROS에서 명령을 보낼 수 있다. 일시정지하면 일반 물리 스텝이 멈춘다. GUI나 ROS에서 도구를 실행하면 완료될 때까지 해당 루틴에 필요한 스텝이 진행된다.
 
 ## 레벨별 도구 안내
 
@@ -11,7 +11,7 @@ Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인�
 | 1 · 기본 제어 | `solve_ik`, `execute_trajectory`, `close_gripper` | 관절 해만 구하거나, 준비된 관절 궤적을 실행하거나, 손을 닫을 때 사용한다. 손 닫기만으로 물체가 들렸는지는 확인할 수 없다. |
 | 2 · 인식과 모션 계획 | `localize_object`, `plan_motion`, `move_to_pose` | 물체의 가시 표면 위치를 추정하고 에이전트가 목표 손목 자세를 정한다. 궤적을 먼저 검토하려면 `plan_motion`, 도달까지 한 번에 요청하려면 `move_to_pose`를 호출한다. |
 | 3 · 카페 작업 | `align_pick`, `pick`, `grasp`, `align_place`, `place` | 손과 물체를 지정해 집거나 트레이에 놓는다. `grasp`는 집기 정렬과 집기를 연속 실행한다. 물체를 쥔 뒤에는 `align_place → place` 순서로 놓는다. |
-| 4 · 계획 실행 | `submit_plan` | 여러 카페 작업을 한 번에 제출하고 진행·실패 상태를 확인한다. `steps`에는 레벨 3의 도구 ID를 실행 순서대로 넣는다. |
+| 4 · 계획 실행 | `submit_plan`, `sync_skill_list`, `get_plan` | 도구 ID, `deliver_order`, JSON 스킬을 섞은 목록을 제출한다. revision으로 교체·정지하거나 ID로 결과를 조회한다. |
 
 레벨 3의 도구 ID는 `동작/손/물체` 형식이다. 5개 동작, 2개 손(`left`, `right`), 2개 물체 종류(`cola`, `gopizza`)로 20개 조합이 있다. 오른손으로 콜라를 트레이에 놓는 계획의 예는 `[grasp/right/cola, align_place/right/cola, place/right/cola]`다. [개별 작업 서비스](#실행-완료를-기다리는-도구-서비스) · [관측과 팔 조작](#관측과-팔-조작을-조합하는-서비스) · [계획 제출](#에이전트의-전체-계획-실행)
 
@@ -32,7 +32,7 @@ Jazzy 노드 `/deux_sim`이 열린 DEUX twin과 연결된다. 기본 도메인�
 | 출력 | /deux/zed2i_left/depth | sensor_msgs/msg/Image, 32FC1, m |
 | 출력 | /camera/info, /wrist_left/camera_info, /wrist_right/camera_info | sensor_msgs/msg/CameraInfo |
 | 출력 | /robot_description, /arm/robot_description, /mobile/robot_description | std_msgs/msg/String, transient local |
-| 출력 | /deux_sim/plan_status | std_msgs/msg/String(JSON), transient local |
+| 출력 | /deux_sim/plan_status, /deux_sim/behavior_status | std_msgs/msg/String(JSON), transient local |
 | 출력 | /clock, /deux_sim/tool_status | rosgraph_msgs/msg/Clock, std_msgs/msg/String(JSON) |
 
 관절명은 DEUX 형식(예: arm_l_joint1)이며, 전체 상태에는 베이스·리프트·손가락도 포함된다. 팔은 부분 관절과 여러 위치 waypoint를 지원한다. 시간 기준은 수신 당시 시뮬레이션 시각에 대한 time_from_start이며 선형 보간한다. 위치 궤적 토픽과 액션을 모두 지원한다. 속도·가속도 추종은 지원하지 않는다. 모바일은 동체 좌표계의 x/y/yaw 속도를 평면 베이스 모델에 적용하고 1초 후 타임아웃된다. 리프트는 STOP=0, UP=1, DOWN=2를 사용한다. 손 단독 명령은 참조 레포에서 의미를 확인한 열기 프리셋(action_state=2)을 지원한다. 물체별 닫기는 기존 Pick 서비스의 관절별 파지 자세를 사용한다. 실기 손 드라이버의 모터 ID·제스처 프리셋은 에뮬레이션하지 않는다.
@@ -74,7 +74,7 @@ ros2 topic echo /arm/joint_states --once
 | 호출 방식 | 호출자가 받는 응답 | 실행 결과 확인 |
 |---|---|---|
 | 동작별 서비스 (예: `/deux_sim/grasp`) | 실행 종료 후 `success`, `message` | 서비스 응답 |
-| 도구 ID별 Trigger (예: `/deux_sim/grasp/right/cola`) | 시작 요청의 접수 여부와 실행 번호 | `/deux_sim/tool_status` |
+| 도구 ID별 Trigger | 접수 여부와 실행 번호 | `grasp`는 `get_plan`, 나머지는 `tool_status` |
 | `/deux_sim/submit_plan` | 계획 접수 여부 | `/deux_sim/plan_status` |
 
 ### 실행 완료를 기다리는 도구 서비스
@@ -101,7 +101,7 @@ Python에서는 예를 들어 `node.create_client(Tool, "/deux_sim/place")`로 �
 
 ### 관측과 팔 조작을 조합하는 서비스
 
-Python 에이전트에서 `deux_sim_msgs.srv`의 아래 타입으로 ROS 클라이언트를 만든다. 서비스 이름 앞에는 `/deux_sim/`을 붙인다. 각 응답의 `success`와 `message`를 확인한 뒤 다음 동작을 결정한다. 이 서비스들은 인자가 있는 개별 호출이며, `submit_plan.steps`는 기존 도구 ID 목록을 받는다.
+Python 에이전트에서 `deux_sim_msgs.srv`의 아래 타입으로 ROS 클라이언트를 만든다. 서비스 이름 앞에는 `/deux_sim/`을 붙인다. 각 응답의 `success`와 `message`를 확인한 뒤 다음 동작을 결정한다. 이 서비스들은 브리지에서 직접 처리한다. 계획에서 사용할 수 있는 JSON 스킬과 필드는 [공통 스킬 실행 인터페이스](#공통-스킬-실행-인터페이스)를 참고한다.
 
 | 서비스 (타입) | 입력 | 성공 시 결과 |
 |---|---|---|
@@ -114,7 +114,7 @@ Python 에이전트에서 `deux_sim_msgs.srv`의 아래 타입으로 ROS 클라�
 
 위치와 자세는 `base_link` 기준이다. 자세는 `/deux/{side}/ee_pose`와 같은 손목 프레임을 사용하며 방향은 단위 쿼터니언(x, y, z, w)이다. 팔 관절 순서는 선택한 팔의 1~7번이다. 계획 모델은 URDF의 관절 속도 한계와 0.8 rad/s 중 작은 값을 사용한다. 외부 위치 궤적은 1 rad/s(수치 허용치 1%), 시작 오차 0.05 rad 이내만 허용한다.
 
-물체는 `cola`, `cola_2`, `gopizza`, `gopizza_2` 중에서 지정한다. 기본 카메라는 `right_wrist_rgb`이며 `left_wrist_rgb`와 `zed2i_left`도 지정할 수 있다. 물체가 가려져 유효한 깊이 픽셀이 없으면 실패한다. 예를 들어 초기 장면에서 왼쪽 손목 카메라로 콜라를 찾는 명령은 다음과 같다.
+현재 장면의 인스턴스 이름을 사용한다. 기본 진열은 `cola`, `cola_2`, `gopizza`, `gopizza_2`다. 기본 카메라는 `right_wrist_rgb`이며 `left_wrist_rgb`와 `zed2i_left`도 지정할 수 있다. 물체가 가려져 유효한 깊이 픽셀이 없으면 실패한다. 예를 들어 초기 장면에서 왼쪽 손목 카메라로 콜라를 찾는 명령은 다음과 같다.
 
 ```bash
 ros2 service call /deux_sim/localize_object deux_sim_msgs/srv/LocalizeObject "{object: cola, camera: left_wrist_rgb}"
@@ -135,7 +135,7 @@ uv pip install --python .venv/bin/python --excludes <(echo 'embreex; platform_ma
 
 - `/deux_sim/behavior_status`의 `runtime`에서 `planner_state`(starting, warming_up, ready, planning, draining, failed), `phase_age_sec`, `planner_error`를 확인한다. 요청 중에는 `request_id`, `kind`, `elapsed_sec`도 발행한다.
 - 감시 스레드 하나가 Worker 응답과 종료, 기한을 확인한다. Worker가 죽거나 응답 기한을 초과하면 현재 요청을 실패 처리한다. 다음 요청 때 재초기화하며 실패한 동작은 자동 재실행하지 않는다. ROS 통신 감시는 독립적으로 유지한다.
-- 교체·정지 시 대기 중인 결과를 무효화한다. 이미 시작된 계산은 기한 내에 끝나면 결과만 버리고 Worker를 재사용한다. 이때 후속 계획 계산은 대기한다. 호스트는 에피소드, 실행 ID, revision, 단계와 요청 ID를 검사한다. GR00T는 기존 외부 서버와 실행별 소켓을 사용하며 응답 검사를 공유한다.
+- 교체·정지 시 대기 중인 결과를 무효화한다. 이미 시작된 계산은 기한 내에 끝나면 결과만 버리고 Worker를 재사용한다. 이때 후속 계획 계산은 대기한다. 브리지는 세션과 목표 UUID를 확인한다. 시뮬레이터는 실행 번호, 장면 세대, Reset 횟수와 비동기 요청 ID를 확인하고 Worker 응답의 토큰을 대조한다. GR00T는 기존 외부 서버와 실행별 소켓을 사용하며 응답 검사를 공유한다.
 - 워밍업을 포함한 cuRobo 요청 기한은 300초, GR00T 요청은 120초다. 설정된 Skill 기한이 더 짧으면 먼저 적용한다. GPU 커널 내부의 세부 진행률은 알 수 없다.
 - 로컬 장애 검사는 `PYTHONPATH=.:ros2 .venv/bin/python tests/check_async_runtime.py`로 실행한다. 별도 기본 장면을 새로 시작하고 해당 브리지 컨테이너에서 `tests/check_async_ros.py`를 실행하면 오른손을 움직이며 교체·정지·재실행과 상태 발행 간격을 확인한다.
 
@@ -160,7 +160,7 @@ docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -'
 ros2 service call /deux_sim/grasp/right/cola std_srvs/srv/Trigger '{}'
 ```
 
-이 방식은 다섯 동작 모두에 적용된다. 응답의 `serial`과 `/deux_sim/tool_status`의 `last.serial`이 일치할 때 `last.how`가 `finished`인지 확인한다. GUI 루틴 실행 중에는 외부 관절 명령을 적용하지 않는다. 외부 제어는 `/deux_sim/release_control` (Trigger)로 해제한다.
+다섯 동작 모두 Trigger로 요청할 수 있다. `grasp`는 Manager가 처리하므로 응답 메시지의 `episode_id`와 `plan_id`로 `/deux_sim/get_plan`에서 최종 결과를 확인한다. 나머지 네 동작은 브리지가 직접 실행한다. 응답의 `serial`과 `/deux_sim/tool_status`의 `last.serial`이 일치할 때 `last.how`가 `finished`인지 확인한다. GUI 루틴 실행 중에는 외부 관절 명령을 적용하지 않는다. 외부 제어는 `/deux_sim/release_control` (Trigger)로 해제한다.
 
 계획의 `steps`에도 같은 도구 ID를 쓴다. 예를 들어 `[grasp/right/cola, align_place/right/cola, place/right/cola]`는 콜라를 집어 트레이에 놓는다. 계획 상태에서 `grasp`는 한 단계로 집계된다. 손은 `left` 또는 `right`, 물체는 `cola` 또는 `gopizza`를 지정한다.
 
@@ -177,7 +177,7 @@ ROS_DOMAIN_ID=80 ros2 bag record -s mcap -o deux_pick \
 
 ### 에이전트의 전체 계획 실행
 
-에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 `grasp/right/cola`처럼 동작·손·물체를 포함한 도구 ID다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
+에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 `grasp/right/cola` 같은 도구 ID, `deliver_order` 또는 지원하는 JSON 스킬 문자열이다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
 
 ```bash
 ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
@@ -189,9 +189,9 @@ ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
 
 GUI의 **Run** 버튼은 루틴을 계획(`gui-…`)으로 제출한다. **Run deliver_order**는 트레이에 부족한 품목마다 `detect → navigate → align → pick → transport → place → verify`를 실행하고 마지막에 `verify_order`로 수량과 안정성을 확인한다. 예를 들어 `pick/left/gopizza/2`는 두 번째 피자를 왼손으로 집는 단계다. 각 단계는 해당 계획 안에서만 유효하며 ROS 개별 명령으로 노출되지 않는다. `grasp`도 `align_pick → pick`으로 분해한다. `completed`와 `total`은 상위 단계 수를 유지한다. 하위 단계는 `children`에 상위 인덱스별로 저장하고 실행 중인 하위 인덱스와 이름은 `child_index`, `child_step`, 측정 결과는 `child_results`에 기록한다.
 
-기존 Run 버튼은 실행 중 추가 클릭을 거절하며 revision을 올리지 않는다. 별도의 [Task Manager Simulator](../README.md#gui에서-실행-중-계획-교체)는 표시된 episode와 revision을 기준으로 다음 revision의 `execute_list` 또는 `clear_and_stop`을 브리지에서 `sync_skill_list`로 보낸다. 세션이나 revision이 바뀐 요청은 폐기한다. 새 ROS revision은 GUI 계획을 교체할 수 있다. `./ctl play`는 기존 직접 재생 경로를 사용한다.
+기존 Run 버튼은 실행 중 추가 클릭을 거절하며 revision을 올리지 않는다. 별도의 [Task Manager Simulator](../README.md#gui에서-실행-중-계획-교체)는 표시된 episode와 revision을 기준으로 다음 revision의 `execute_list` 또는 `clear_and_stop`을 브리지에서 `sync_skill_list`로 보낸다. 세션이나 에피소드가 바뀌면 요청을 폐기한다. 실행 요청은 표시된 revision까지 일치해야 한다. 정지는 전송 전 실행을 대체하며, 전송 중이면 응답 또는 3초 기한을 기다린 뒤 최신 revision을 기준으로 요청한다. 새 ROS revision은 GUI 계획을 교체할 수 있다. `./ctl play`는 기존 직접 재생 경로를 사용한다.
 
-실행 중 일반 제출은 busy로 거절된다. 같은 `plan_id`, 같은 순서의 `steps`, 같은 `replaces_plan_id`로 재전송하면 중복 실행하지 않는다. ID 중복 검사는 현재 에피소드 안에서 적용된다. 이전 에피소드의 기록은 SQLite에서 조회할 수 있다. GUI에서 리셋 등으로 실행을 끊으면 interrupted가 된다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
+실행 중 일반 제출은 busy로 거절된다. 같은 `plan_id`, 같은 순서의 `steps`, 같은 `replaces_plan_id`로 재전송하면 중복 실행하지 않는다. ID 중복 검사는 현재 에피소드 안에서 적용된다. 이전 에피소드의 기록은 SQLite에서 조회할 수 있다. 실행 중 Reset으로 세션이 바뀌면 Manager는 faulted로 차단한다. 중단된 계획의 최종 상태는 get_plan에서 확인한다. 프로세스 재시작 후에는 에이전트가 현재 장면을 확인해야 한다.
 
 ### 독립 Behavior Manager와 ROS 2 액션 클라이언트
 
@@ -231,7 +231,7 @@ PYTHONPATH=ros2 python3 -S tests/check_deux_execution.py
 
 브리지를 다시 빌드한 뒤 `/deux_sim/behavior_status`의 JSON에서 현재 `episode_id`와
 `list_revision`을 읽는다. 단일 로봇 ID는 `deux`다. 초기 revision은 -1이며
-에피소드마다 0 이상의 정수를 증가시킨다. 리셋, 장면 교체, 호스트 재시작 시 새 에피소드가 발급된다.
+에피소드마다 0 이상의 정수를 증가시킨다. 같은 시뮬레이터의 대기 중 Reset이나 재진열은 복구 조건을 확인한 뒤 새 에피소드를 연다. 실행 중 세션 변경 및 프로세스 교체는 위 복구 절차를 따른다.
 
 ```bash
 ros2 topic echo /deux_sim/behavior_status --once --qos-durability transient_local
@@ -249,7 +249,7 @@ ros2 service call /deux_sim/get_plan deux_sim_msgs/srv/GetPlan \
   과거 revision, 동일 revision의 다른 요청, 잘못된 에피소드는 거부한다.
 - `execute_list`는 기존 목표의 종료를 확인한 뒤 새 계획을 시작한다. 시작 전 교체된 계획은 `superseded`, 실행 중 교체된 계획은 `preempted`가 된다.
 - `submit_plan`의 `replaces_plan_id`는 체크포인트에서 인계한다. 중간 인계 지점이 없는 단계는 완료까지 기다린다.
-- `clear_and_stop`은 Manager가 관리하는 GUI 및 ROS 계획에 적용된다. 직접 실행한 `ctl play`나 개별 제어 서비스의 비상 정지 수단으로 사용할 수 없다.
+- `clear_and_stop`은 Manager가 관리하는 GUI 및 ROS 계획에 적용된다. 정지 명령의 성공은 해당 ID로 조회한다. 실패한 revision 계획이 현재 상태로 남아 있다면 정지만으로 recovering은 해제되지 않는다. 직접 실행한 `ctl play`나 개별 제어 서비스의 비상 정지 수단으로 사용할 수 없다.
 - `skill_timeout_sec`는 Manager가 확인하는 단계별 경과 시간 제한이다. 0이면 이 제한을 적용하지 않는다.
 - Manager는 약 10 Hz로 상태를 발행한다. 수신 단절은 구독자가 마지막 수신 시각으로 판단한다.
 - 실행 실패 후에는 접촉 상태와 피드백을 확인하고 새 revision을 제출한다. 미완료 계획이 남은 채 Manager를 재시작하면 `interrupted`를 기록하고 실행을 차단한다. 장면을 점검하고 위의 복구 절차를 따른다.
@@ -302,14 +302,14 @@ GR00T는 호스트에 `requirements-policy.txt`를 설치하고 로컬 `gr00t_po
 
 ### 실행 중 계획 교체
 
-새 요청의 `replaces_plan_id`를 현재 실행 중인 계획 ID로 지정한다. 일반 제출에서는 빈 문자열로 둔다. 서비스 정의가 바뀌었으므로 외부 에이전트도 최신 `deux_sim_msgs`를 다시 빌드하고 source해야 한다.
+이 절차는 revision이 없는 일반 계획의 인계에만 적용된다. `submit_plan`의 `replaces_plan_id`에 현재 running인 일반 계획 ID를 넣는다. revision 계획 교체는 `sync_skill_list`로 요청한다. 일반 제출에서는 빈 문자열로 둔다. 서비스 정의가 바뀌었으므로 외부 에이전트도 최신 `deux_sim_msgs`를 다시 빌드하고 source해야 한다.
 
 ```bash
 ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
   "{plan_id: order-002, replaces_plan_id: order-001, steps: [align_place/right/cola, place/right/cola]}"
 ```
 
-예시는 오른손에 콜라를 들고 이동 중일 때 사용한다. 실행기는 도구 이름과 ID를 검증한 뒤 기존 계획의 상태를 `preempting`으로 바꾸고 남은 도구를 차단한다. 동시에 대기 가능한 교체는 하나다. 같은 요청을 재전송해도 실행 횟수는 늘지 않는다.
+예시는 오른손에 콜라를 들고 이동 중일 때 사용한다. 아래 체크포인트는 카페 도구의 일반 계획 인계에 해당한다. 새 revision의 취소나 정지에는 같은 동작을 보장하지 않는다. 실행기는 도구 이름과 ID를 검증한 뒤 기존 계획의 상태를 `preempting`으로 바꾸고 남은 도구를 차단한다. 동시에 대기 가능한 교체는 하나다. 같은 요청을 재전송해도 실행 횟수는 늘지 않는다.
 
 - 집기 정렬이나 접촉 전 접근은 목표 자세를 유지하며 정지한다. 손이 물체와 접촉한 뒤에는 파지 성공 또는 실패까지 확인한다.
 - 트레이 이동은 파지를 유지한 상태에서 위치 목표를 고정하고 베이스·리프트 속도가 안정될 때까지 기다린다. 고피자 운반 자세로 손목을 돌리는 중이면 해당 자세 전환을 먼저 마친다.
@@ -373,12 +373,21 @@ GUI의 **Cameras → cctv → Look through**에서 선반·로봇·트레이를 
 `--container`는 ROS 구독자를 실행할 브리지 컨테이너이며 `--port`로 웹 포트를 변경할 수 있다.
 대시보드는 호스트에서 SQLite를 읽으며 localhost에서만 접속할 수 있다.
 
-구조도 전용 웹은 별도 터미널에서 `.venv/bin/python ros2/architecture.py`로 실행하고
-http://127.0.0.1:8932/ 에서 연다. 실시간 표시는 기본 관제 웹의
-`http://127.0.0.1:8930/api/live`를 사용한다. 관제 웹을 다른 포트로 실행하면 구조도는 오프라인으로 볼 수 있다.
+관제 웹의 **구조도**에서 다음 여섯 화면을 열 수 있다. 별도 서버를 실행할 필요가 없다.
+
+| 화면 | 확인할 내용 |
+| --- | --- |
+| [시스템 구조](http://127.0.0.1:8930/#system) | 프로세스별 책임과 ROS 2 통신 경로 |
+| [Manager 내부](http://127.0.0.1:8930/#manager) | 계획 검증, 저널 기록, 실행 요청의 호출 관계 |
+| [실행 로직](http://127.0.0.1:8930/#activity) | 요청별 조건 분기와 처리 경로 |
+| [상태 전이](http://127.0.0.1:8930/#states) | Plan, Skill, Manager, Worker 상태와 이벤트 |
+| [실행 순서](http://127.0.0.1:8930/#sequence) | GUI 배달, revision 교체 등 구현 기반 예시의 단계별 재생 |
+| [동시성](http://127.0.0.1:8930/#timing) | 기존 목표와 새 계획의 논리적 처리 순서 |
+
+모든 구조도는 확대하거나 SVG로 저장할 수 있다. [오프라인 구조도](../docs/behavior-architecture.html)와 기존 전용 서버(`.venv/bin/python ros2/architecture.py`, 포트 8932)도 같은 화면을 사용한다. 전용 서버는 8930의 `/api/live`에서 실시간 상태를 받는다.
 
 - 실시간 화면은 `/deux_sim/behavior_status`와 DB 이벤트를 약 0.5초마다 확인한다.
-  상태 전이 탭(`/#states`)에서 Plan, Manager, Skill, Worker를 선택하면 전체 전이와 관련 코드를 확인하고 SVG로 저장할 수 있다.
+  **생명주기**는 실행 절차와 선택 시점의 상태를, **이벤트 흐름**은 선택 시점까지 최근 저널 이벤트 최대 9개의 기록 경로를 보여준다.
   초록 점은 실시간 또는 선택한 이력 시점의 상태다. 이력의 Manager 상태는 계획 기록에서 추정하며 Worker 상태는 실시간으로만 표시한다.
 - 과거 에피소드를 선택한 후 계획 실행 내역에서 스킬 이름을 누르면 시작 시점으로, 이벤트를 누르면 해당 이벤트 시점으로 이동한다. 상위 작업과 품목을 접거나 펼칠 수 있다. `skill_expanded`부터 하위 목록을 표시하고, `skill_child_*` 이벤트의 `skill_id`, `parent_skill_id`로 같은 이름의 반복 실행을 구별한다. 취소와 교체는 계획 단위로 요청한다.
   재생은 기록된 이벤트 시각을 따른다. 로봇 제어 요청은 보내지 않는다. JSON 내보내기는
@@ -389,7 +398,7 @@ http://127.0.0.1:8932/ 에서 연다. 실시간 표시는 기본 관제 웹의
   Worker가 생성된 뒤에는 활성 목표가 없어도 브리지가 Worker 상태를 전달한다. 마지막 피드백의 신선도는 `feedback_fresh`로 확인한다.
 - SQL 실행 시간은 계획 행의 INSERT/UPDATE 시간이며 커밋은 제외한다. VLA 시간은
   초기화 및 추론 요청별 대기 시간이고 모션 계획 시간은 경로 검증을 포함한다. 실패·취소된 작업도 종료 결과로 전달된 측정 시간을 기록한다. 통신 단절로 결과가 없으면 측정값이 누락될 수 있다.
-  선점 지연은 ROS 수신에서 이전 계획 종료 기록까지의 시간이다. 물리 정지는 별도 측정한다.
+  선점 지연은 Manager의 명령 접수 시각부터 이전 계획 종료 기록까지의 시간이다. 물리 정지는 별도 측정한다.
 - `docs/behavior-dashboard.html`을 직접 열면 예시 시나리오 7개를 오프라인에서 볼 수 있다.
   두 웹 화면을 복사할 때는 공통 파일 `docs/behavior-states.js`도 HTML과 같은 폴더에 둔다.
   실행 로그와 수신 공백은 자동 삭제하지 않는다.
@@ -398,7 +407,7 @@ http://127.0.0.1:8932/ 에서 연다. 실시간 표시는 기본 관제 웹의
 
 ## Behavior Manager 실행 경계
 
-`plan_executor.py`는 계획 검증, revision 교체, 단계별 기한과 FSM을 담당한다.
+`plan_executor.py`는 계획 검증, revision 교체와 Plan FSM을 담당한다. `skill_runtime.py`가 복합 단계를 분해하고 단계별 기한을 설정한다. `DeuxExecution.tick()`은 기한 만료와 교체 시 취소를 진행한다.
 `behavior_manager.py`는 에피소드와 SQLite 기록을 관리한다. 실행 환경은 계획을
 검증하고 각 단계를 시작할 Generator 팩토리를 반환한다. 검증 중에는 명령을 보내지 않는다.
 
@@ -413,7 +422,7 @@ http://127.0.0.1:8932/ 에서 연다. 실시간 표시는 기본 관제 웹의
 robot = DeuxExecution(driver, run_dir)  # 실행 환경별 전용 pathlib.Path
 # 아래 진입점은 같은 소유 스레드에서 호출한다.
 accepted, message = sync_skill_list(robot.manager, **request)
-robot.tick()  # 주기마다 한 번. 실행 예외를 기록하고 다음 명령을 기다린다.
+robot.tick()  # 실행 예외는 호출자가 처리한다. ManagerNode.tick() 참조
 sample = heartbeat(robot.manager)
 ```
 

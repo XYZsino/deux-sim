@@ -279,7 +279,7 @@ class ManagerNode(Node):
         try:
             if session and session != self.session:
                 if self.session is not None:
-                    # Restocking rebuilds the scene in the same simulator process.
+                    # Restocking advances the scene generation. Reset advances the reset counter.
                     manager = self.robot.manager
                     self.recover = (session[0] == self.session[0] and session[1:] > self.session[1:]
                                     and not manager.fault and not self.robot.active and not manager.pending_plan

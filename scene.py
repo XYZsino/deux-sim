@@ -278,7 +278,7 @@ def play_gui(live, name):
 
 
 def refresh_live_panel(session):
-    """Show planner costs, the measured chassis heading and the active drive goal."""
+    """Refresh the revision panel, shelf settings and navigation costmap."""
     from PIL import Image, ImageDraw
 
     sim = session.host.sim

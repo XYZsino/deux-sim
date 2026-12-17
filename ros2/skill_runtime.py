@@ -131,7 +131,7 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         raise ValueError("Unknown skill")
     if name == "groot_pick":
         args.setdefault("port", 5555)
-        args.setdefault("horizon", 10)
+        args.setdefault("horizon", None)
         args.setdefault("steps", 150)
         args.setdefault("refill_steps", None)
     if set(args) != FIELDS[name]:
@@ -157,12 +157,12 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
         trajectory_points(args["side"], args["trajectory"])
     if name == "groot_pick":
         if (not isinstance(args["target"], str) or not args["target"].startswith("cola")
-                or not all(type(args[k]) is int for k in ("steps", "horizon", "port"))
+                or not all(type(args[k]) is int for k in ("steps", "port"))
                 or not 1 <= args["port"] <= 65535 or args["steps"] < 1
-                or not 1 <= args["horizon"] <= 30
+                or (args["horizon"] is not None and (type(args["horizon"]) is not int or args["horizon"] < 1))
                 or (args["refill_steps"] is not None and (type(args["refill_steps"]) is not int
-                    or not 0 <= args["refill_steps"] < args["horizon"]))):
-            raise ValueError("Expected a cola target, positive steps, horizon 1..30 and valid port")
+                    or args["refill_steps"] < 0 or (args["horizon"] is not None and args["refill_steps"] >= args["horizon"])))):
+            raise ValueError("Expected a cola target, positive steps, positive horizon and valid port")
     return Skill(name, args)
 
 

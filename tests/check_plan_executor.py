@@ -108,7 +108,7 @@ invalid = [
     '{"skill":"navigate_to","x":1,"y":2,"yaw":NaN}',
     '{"skill":"set_gripper","side":"left","close":1}',
     '{"skill":"execute_trajectory","side":"left","trajectory":[]}',
-    '{"skill":"groot_pick","target":"cola","horizon":31}',
+    '{"skill":"groot_pick","target":"cola","horizon":0}',
 ]
 events = []
 

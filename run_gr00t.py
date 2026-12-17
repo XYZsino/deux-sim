@@ -66,7 +66,8 @@ def predict(socket, obs):
 def action_chunk(reply):
     action, _ = reply
     poses, fingers = action["right_eef"], action["right_hand"]
-    if (poses.shape != (1, 30, 9) or fingers.shape != (1, 30, 7)
+    if (poses.ndim != 3 or poses.shape[0] != 1 or poses.shape[1] < 1
+            or poses.shape[2] != 9 or fingers.shape != (1, poses.shape[1], 7)
             or not np.isfinite(poses).all() or not np.isfinite(fingers).all()):
         raise ValueError("Invalid DEUX action chunk")
     return poses[0], fingers[0]
@@ -74,8 +75,8 @@ def action_chunk(reply):
 
 def play_chunks(steps, horizon, prefetch, submit, measure, execute):
     """Advance frame only after a control step. Only this loop replaces the active chunk."""
-    if steps < 1 or not 1 <= horizon <= 30 or not 0 <= prefetch < horizon:
-        raise ValueError("Expected steps > 0 and 0 <= prefetch < horizon <= 30")
+    if steps < 1:
+        raise ValueError("Expected positive steps")
     frame = queries = 0
     active = pending = last_goal = None
     events = []
@@ -89,6 +90,8 @@ def play_chunks(steps, horizon, prefetch, submit, measure, execute):
         if pending is not None and (active is None or (
                 frame >= next_switch and (not prefetch or pending.done() or frame - origin >= len(active[0])))):
             fresh = pending.result()
+            if queries == 1:
+                horizon, prefetch = chunk_settings(len(fresh[0]), horizon, prefetch)
             pending = None
             offset = frame - observed
             event = dict(frame=frame, observation_frame=observed, skipped_steps=offset,
@@ -177,6 +180,14 @@ def completed_reply(reply):
     return reply
 
 
+def chunk_settings(model_steps, horizon, refill_steps):
+    if horizon is None:
+        horizon = model_steps
+    if not 1 <= horizon <= model_steps:
+        raise ValueError(f"Expected horizon between 1 and model chunk length {model_steps}")
+    return horizon, refill_threshold(horizon, refill_steps)
+
+
 def refill_threshold(horizon, steps):
     if steps is None:
         return min(horizon - 1, max(1, int(0.4 * horizon)))
@@ -211,7 +222,6 @@ def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
         yield from live_request(live, socket, stopping, "reset")
         cameras, rigs, ids = policy_cameras(sim, target, stack)
         _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
-        threshold = refill_threshold(horizon, refill_steps)
         frame = 0
         pending = None
 
@@ -226,6 +236,8 @@ def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
                 reply = yield from pending
                 pending = None
                 poses, fingers = action_chunk(reply)
+                if frame == 0:
+                    horizon, threshold = chunk_settings(len(poses), horizon, refill_steps)
                 offset = frame - observed
                 count = min(horizon, len(poses) - offset, steps - frame)
                 chunk_start = sim.time
@@ -289,7 +301,7 @@ def rollout(layout, port, steps, horizon, stack, prefetch=None):
         apply(goal, fingers)
         sim.step_teleop()
 
-    queries, boundaries = play_chunks(steps, horizon, refill_threshold(horizon, prefetch), submit, measure, execute)
+    queries, boundaries = play_chunks(steps, horizon, prefetch, submit, measure, execute)
     lift = float(data.body(target).xpos[2] - start_z)
     contact = target in hand_contacts(sim)["right"]
     return dict(layout=layout, steps=steps, queries=queries, chunk_boundaries=boundaries, lift_m=lift,
@@ -301,13 +313,13 @@ if __name__ == "__main__":
     parser.add_argument("--layout", default="layout_1/right_cola")
     parser.add_argument("--port", type=int, default=5555)
     parser.add_argument("--steps", type=int, default=150)
-    parser.add_argument("--horizon", type=int, default=10)
+    parser.add_argument("--horizon", type=int, help="Default: action chunk length returned by the model")
     parser.add_argument("--refill-steps", "--prefetch-steps", dest="prefetch_steps", type=int,
                         help="Request the next chunk this many control steps before handoff")
     args = parser.parse_args()
-    if args.prefetch_steps is not None and not 0 <= args.prefetch_steps < args.horizon:
+    if args.prefetch_steps is not None and (args.prefetch_steps < 0 or (args.horizon is not None and args.prefetch_steps >= args.horizon)):
         parser.error("Expected 0 <= prefetch-steps < horizon")
-    if args.steps < 1 or not 1 <= args.horizon <= 30:
-        parser.error("Expected positive steps and horizon in [1,30]")
+    if args.steps < 1 or (args.horizon is not None and args.horizon < 1):
+        parser.error("Expected positive steps and horizon")
     with ExitStack() as stack:
         print(json.dumps(rollout(args.layout, args.port, args.steps, args.horizon, stack, args.prefetch_steps)))

@@ -60,3 +60,12 @@ sent, events = check_handoffs(5, False, (30, 15, 30))
 assert events[1]["expired"] and events[1]["skipped_steps"] == 15
 assert sent[29:31] == [29, 200]
 print("Synchronous, prefetched, delayed and expired chunk checks passed.")
+
+from run_gr00t import action_chunk, chunk_settings
+
+for length in (1, 16, 30, 48):
+    poses, _ = action_chunk(({"right_eef": np.zeros((1, length, 9)),
+                              "right_hand": np.zeros((1, length, 7))}, None))
+    horizon, refill = chunk_settings(len(poses), None, None)
+    assert horizon == length and 0 <= refill < horizon
+assert chunk_settings(30, 10, None) == (10, 4)

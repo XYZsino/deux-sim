@@ -131,7 +131,7 @@ class LiveNode(Node):
     async def run_tool(self, action, req, res):
         path = f"{action}/{req.side}/{req.object}"
         if path not in TOOLS:
-            res.message = "Expected side left/right and object cola/gopizza."
+            res.message = "Expected side left/right and object cola/gopizza/breadbag/mochi_blueberry."
             return res
         try:
             started = self.start_tool(path)

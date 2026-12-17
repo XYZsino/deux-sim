@@ -161,9 +161,13 @@ class Adapter:
 
         live = self.live
         step = cmd["step"]
-        if step == "delivery/snapshot":
-            from delivery import delivery_session
-            snapshot, action = delivery_session(live.sim, live.session, context=live.ns["delivery_context"])
+        if step in ("delivery/snapshot", "delivery/mochi_snapshot"):
+            if step == "delivery/mochi_snapshot":
+                from package_tools import mochi_session
+                snapshot, action = mochi_session(live.sim, live.session, context=live.ns["package_context"])
+            else:
+                from delivery import delivery_session
+                snapshot, action = delivery_session(live.sim, live.session, context=live.ns["delivery_context"])
             self.delivery = (cmd["plan_id"], self.session, action)
             return dict(value=snapshot)
         if step.startswith("delivery/"):
@@ -188,6 +192,9 @@ class Adapter:
                 try:
                     value = next(routine)
                 except StopIteration as done:
+                    # Preserve the pre-grasp finger shape between independent GUI/plan steps.
+                    if step.startswith(("align_pick/", "align_place/")):
+                        self.aligned_targets = live.sim.pipeline.control.joint_target_q.numpy().copy()
                     return dict(value=done.value)
                 except ToolStopped:
                     if not self.handoff:

@@ -57,21 +57,42 @@ pizza_slots = pizza_slots[:16]
 can_slots = [i for i in display_template["items"] if i["kind"] == "cola"]
 # Episode IDs encode column then row. Fill a row before opening the next.
 can_slots.sort(key=lambda item: tuple(reversed(item["id"].split("_")[1:])))
-display_slots = {"gopizza": pizza_slots, "cola": can_slots}
+mochi_flavors = {
+    "mochi_blueberry": "블루베리 크림치즈",
+    "mochi_tangerine": "귤 앙금",
+    "mochi_caramel": "카라멜 우유크림",
+    "mochi_choco_banana": "초코 바나나",
+}
+display_limits = {"gopizza": len(pizza_slots), "cola": len(can_slots), "breadbag": len(display_columns)}
 default_order = "DEUX_ORDER_FILE" not in os.environ and "DEUX_ORDER_SEED" not in os.environ
-display_counts = order["counts"] if default_order else None
+display_counts = {**order["counts"], "breadbag": 1} if default_order else None
 if "DEUX_DISPLAY_COUNTS" in os.environ:
     display_counts = json.loads(os.environ["DEUX_DISPLAY_COUNTS"])
 if display_counts is not None:
     stock = pizza_slots[:display_counts.get("gopizza", 0)]
     pizza_rows = (len(stock) + 2) // 3
-    for i, item in enumerate(can_slots[:display_counts.get("cola", 0)]):
+    cans = can_slots[:display_counts.get("cola", 0)]
+    for i, item in enumerate(cans):
         # Match the nominal 18 cm lateral spacing of the GR00T can shelf.
         y = -8.70 - .22 * pizza_rows - .18 * (i // 3)
         name = "cola" if i == 0 else f"cola_{i + 1}"
         stock.append({**item, "id": name, "pose": [display_columns[i % 3], y, *item["pose"][2:]]})
+    # Keep the tall bag clear of the idle hand during pizza and cola pickups.
+    next_row = -8.70 - .22 * pizza_rows - .18 * ((len(cans) + 2) // 3)
+    bag_y = min(-9.62, next_row - .10)
+    shelf_quat = Rotation.from_euler("z", -90, degrees=True).as_quat().tolist()
+    for i, x in enumerate(display_columns[:display_counts.get("breadbag", 0)]):
+        name = "breadbag" if i == 0 else f"breadbag_{i + 1}"
+        stock.append({"id": name, "kind": "breadbag",
+                      "pose": [x, bag_y, 1.111, *shelf_quat]})
+    # Keep the 158 mm wrappers clear of the neighbouring stock, including their twists.
+    mochi_y = bag_y - .17 if display_counts.get("breadbag") and next_row - bag_y < .16 else next_row
+    # Keep the first two selected wrappers within reach even when earlier flavours are off.
+    mochi_y = min(-9.10, mochi_y)
+    for i, kind in enumerate(k for k in mochi_flavors if display_counts.get(k)):
+        stock.append({"id": kind, "kind": kind, "pose": [5.54 + .10*i, mochi_y, 1.111, *shelf_quat]})
     order = {**order, "items": stock,
-             "counts": {k: min(order["counts"].get(k, 0), n) for k, n in display_counts.items()}}
+             "counts": {k: min(order["counts"].get(k, 0), n) for k, n in display_counts.items() if k in ("cola", "gopizza")}}
 
 robot = mobile_robot(robot, ROOT/"run"/"mobile_deux.urdf", start_x=order.get("start_base_x", -.12))
 zed_focal = 320 / np.tan(np.deg2rad(50))
@@ -153,12 +174,20 @@ for item in order["items"]:
                            asset=rss.AssetSpec(path=str(can/"coca_cola.obj"), texture=str(can/"material_0.png")),
                            mass=.37, friction=.8))
         continue
-    if item["kind"] == "gopizza":
-        package = ASSETS / "gopizza_cheese"
+    if item["kind"] in ("gopizza", "breadbag") or item["kind"] in mochi_flavors:
+        if item["kind"] in mochi_flavors:
+            package = ASSETS / "chapssaltteok"
+            mesh, texture, mass = item["kind"].removeprefix("mochi_") + ".obj", "wrappers.png", .08
+        elif item["kind"] == "breadbag":
+            package = ASSETS / "breadbag_model_v6"
+            mesh, texture, mass = "opaque_envelope.obj", "breadbag_albedo.png", .08
+        else:
+            package = ASSETS / "gopizza_cheese"
+            mesh, texture, mass = "gopizza.obj", "material_0.png", .09
         scene.add(rss.body(name=item["id"], at=tuple(item["pose"][:3]), quat=tuple(item["pose"][3:]),
-                           asset=rss.AssetSpec(path=str(package/"gopizza.obj"), texture=str(package/"material_0.png"),
+                           asset=rss.AssetSpec(path=str(package/mesh), texture=str(package/texture),
                                                collision_paths=tuple(map(str,sorted(package.glob("collision_*.obj"))))),
-                           mass=.09, friction=.8))
+                           mass=mass, friction=.8))
         continue
     raise ValueError(item["kind"])
 # The three-column display spans y=-10.56 to -8.70, north of the original layout.
@@ -211,6 +240,17 @@ for side, calibrate in (("left", left_grasp_rectified_spec), ("right", right_gra
     scene.add(calibrate(rss.CameraSpec(name=f"{side}_wrist_rgb", width=640, height=480,
         parent_frame=f"{side}_hand_cam_0_pose", near=.001)))
 
+def restore_layout(folder, model, data):
+    # Packaged layouts predate the trailing bread bag free joint.
+    nq, nv = model.nq, model.nv
+    if "breadbag" in kinds:
+        joint = model.body("breadbag").jntadr[0]
+        nq, nv = model.jnt_qposadr[joint], model.jnt_dofadr[joint]
+    with np.load(folder / "replay.npz") as replay:
+        data.qpos[:nq] = replay["qpos"][0]
+        data.qvel[:nv] = replay["qvel"][0]
+
+
 def revised_pick(folder):
     def play(sim,session):
         import mujoco
@@ -219,10 +259,7 @@ def revised_pick(folder):
         meta=json.loads((folder/"meta.json").read_text())
         with np.load(folder/"steps.npz") as steps:
             actions=steps["action"]
-        with np.load(folder/"replay.npz") as replay:
-            # Set the settled initial state once; every subsequent state comes from contact dynamics.
-            d.qpos[:]=replay["qpos"][0]
-            d.qvel[:]=replay["qvel"][0]
+        restore_layout(folder, m, d)
         d.qacc_warmstart[:]=0
         d.ctrl[:]=actions[0]
         mujoco.mj_forward(m,d)
@@ -254,18 +291,27 @@ def revised_pick(folder):
 routines = {str(f.parent.relative_to(ROOT/"layouts")): revised_pick(f.parent)
             for f in sorted((ROOT/"layouts").glob("*/*/meta.json")) if default_order and "DEUX_DISPLAY_COUNTS" not in os.environ}
 
-import pick_tools, place_tools
+import package_tools, pick_tools, place_tools
 from ros2.tool_catalog import TOOLS as routine_tools, bind_tools
+object_labels = {"cola": "콜라", "gopizza": "고피자", "breadbag": "빵 봉투",
+                 **{kind: label + " 찹쌀떡" for kind, label in mochi_flavors.items()}}
+routine_objects = {kind: object_labels.get(kind, kind) for kind in kinds.values()}
 demo_y_offsets = {i["id"]: i["demo_y_offset"] for i in order["items"] if "demo_y_offset" in i}
-routines.update(bind_tools(pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts, kinds, demo_y_offsets, shelf_center_y=shelf_center_y),
-                           place_tools.install(origin, route, tray, hand_contacts, kinds)))
-
+# The bundled delivery order uses the original pizza and can slots.
+delivery_kinds = {name: kind for name, kind in kinds.items() if kind in ("gopizza", "cola")}
 from delivery import deliver_order
 from functools import partial
 costmap = PlanarCostmap(obstacle_bounds)
-delivery_context = dict(kinds=kinds, counts=order["counts"], shelf_center_y=shelf_center_y, origin=origin, height=height, costmap=costmap, table_dock=route[-1],
+delivery_context = dict(kinds=delivery_kinds, counts=order["counts"], shelf_center_y=shelf_center_y, origin=origin, height=height, costmap=costmap, table_dock=route[-1],
                         tray=tray, hand_contacts=hand_contacts)
+package_context = dict(delivery_context, kinds=kinds, mochi_flavors=mochi_flavors)
+routines.update(bind_tools(
+    pick_tools.install(pick_tools.catalog(), origin, height, hand_contacts, delivery_kinds, demo_y_offsets,
+                       shelf_center_y=shelf_center_y),
+    place_tools.install(origin, route, tray, hand_contacts, delivery_kinds),
+    package_tools.install(package_context)))
 routines["deliver_order"] = partial(deliver_order, context=delivery_context)
+routines["deliver_mochi"] = partial(package_tools.deliver_mochi, context=package_context)
 
 
 def play_gui(live, name):
@@ -293,10 +339,13 @@ def refresh_live_panel(session):
         panel = gui.add_panel()
         with panel.add_tab("진열 설정"):
             selectors = {}
-            for kind, label in (("gopizza", "고피자 (최대 3열)"), ("cola", "콜라 (최대 3열)")):
-                maximum = len(display_slots[kind])
+            for kind, label in (("gopizza", "고피자 (최대 3열)"), ("cola", "콜라 (최대 3열)"),
+                                ("breadbag", "빵 봉투 (최대 3열)")):
+                maximum = display_limits[kind]
                 count = sum(value == kind for value in kinds.values())
                 selectors[kind] = gui.add_slider(label, min=0, max=maximum, step=1, initial_value=min(maximum, count))
+            for kind, label in mochi_flavors.items():
+                selectors[kind] = gui.add_checkbox(label + " 찹쌀떡", initial_value=kind in kinds.values())
             apply = gui.add_button("선택 수량으로 다시 진열")
             widgets["apply_stock"] = apply
             @apply.on_click
@@ -309,7 +358,7 @@ def refresh_live_panel(session):
                 gui.add_image(np.ascontiguousarray(frame[::2, ::2, :3]), label="초기 진열 · 선반 위에서 본 모습")
             finally:
                 renderer.close()
-        panel.float(x=12, y=12, width=250, height=365)
+        panel.float(x=12, y=12, width=250, height=510)
         view_y = -10.38
         if display_counts is not None:
             view_y = np.mean([item["pose"][1] for item in order["items"]]) if kinds else shelf_center_y

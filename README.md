@@ -29,14 +29,42 @@ GUI의 Run 버튼을 사용하려면 두 번째 터미널에서 `./ros2/start`�
 
 ## 조작
 
-기본 장면은 **진열 설정**과 같은 3열 배치 규칙으로 고피자 2개와 콜라 2개를 놓는다. 진열 수량을 바꿔도 로봇 시작 위치와 트레이 설정은 주문 파일을 따르며 콜라 이름은 `cola`, `cola_2`, `cola_3` 순서로 유지된다. 이전 고정 좌표가 필요하면 `DEUX_ORDER_FILE=order.json`을 지정해 시작한다.
+기본 장면은 **진열 설정**과 같은 3열 배치 규칙으로 고피자 2개, 콜라 2개, 빵 봉투 1개를 놓는다. 빵 봉투는 0~3개로 조절할 수 있고 선반 카메라에서 `breadbag`으로 인식된다. 빵 봉투는 양손으로 각각 집고 놓을 수 있다. 기본 `deliver_order`는 고피자와 콜라만 배달한다. 진열 수량을 바꿔도 로봇 시작 위치와 트레이 설정은 주문 파일을 따르며 콜라 이름은 `cola`, `cola_2`, `cola_3` 순서로 유지된다. 이전 고정 좌표가 필요하면 `DEUX_ORDER_FILE=order.json`을 지정해 시작한다.
 
-1. Run Align에서 손과 물체에 맞는 지시문을 선택한다. 예를 들어 `Align: Pick up the coke with your right hand.`는 오른손에서 가장 가까운 콜라에 정렬한다.
-2. 같은 손과 물체의 Pick을 실행한다. 성공하면 파지를 유지한다.
-3. 같은 손과 물체의 Place 정렬을 실행한 뒤 Place를 실행한다.
-4. 수집된 초기 상태에서 직접 시연을 재생하려면 Run Layout에서 레이아웃과 동작을 선택한다.
+**진열 설정**에서 [찹쌀떡 4종](assets/chapssaltteok/preview.png) 중 원하는 맛을 체크하고 **선택 수량으로 다시 진열**을 누르면 맛별로 한 개씩 추가된다. 기본값은 모두 꺼짐이다. 찹쌀떡은 중심 간격 100 mm로 진열되며 포장과 끈이 본체와 함께 움직이는 단일 강체다. 개별 Pick·Place는 블루베리 크림치즈만 지원한다. 기본 배달 주문에는 찹쌀떡이 포함되지 않는다.
 
-초기 장면에서 GUI의 Run Grasp를 선택하면 정렬과 집기를 연속 실행한다. CLI로 같은 작업을 수행하려면 다음 명령을 순서대로 실행한다. 각 명령의 `how: finished`를 확인한 뒤 다음 단계로 넘어간다.
+**Run deliver_mochi**는 맛에 관계없이 찹쌀떡 두 개를 한 트레이로 옮긴다. 진열 설정에서 두 맛 이상을 선택하고 다시 진열한 뒤 양손과 트레이가 빈 상태에서 실행한다. 로봇에 가까운 두 개를 차례로 오른손, 왼손으로 집어 트레이 양쪽에 놓는다. Task Manager Simulator의 New Plan에도 `deliver_mochi` 한 줄로 요청할 수 있다. 관제 웹에서 펼치면 물체별 정렬·집기·운반·놓기와 마지막 안착 확인까지 9단계를 볼 수 있다.
+
+**Live**에서 동작 폴더를 열고 `Object`(물체)와 `Hand`(손)를 선택한다. 각 폴더의 선택은 독립적이며 실행 버튼을 눌러야 동작한다. 진열 설정에 포함되고 동작을 지원하는 물체만 목록에 표시된다.
+
+- **Run Pick**에서 `Align Pick`으로 정렬한 뒤 `Pick`으로 집는다.
+- **Run Grasp**에서 `Grasp`를 누르면 집기 정렬과 집기를 연속 실행한다.
+- **Run Place**에서 집을 때와 같은 물체와 손을 선택하고 `Align Place` → `Place` 순으로 실행한다.
+- 기본 장면에서 수집된 초기 상태의 시연을 재생하려면 **Run Layout**에서 레이아웃과 동작을 선택한다.
+
+**찹쌀떡 모방학습용 집기 구간**은 `pick/<손>/<물체>`의 시작부터 완료까지다. `align_pick`은 먼저 리프트 관절 목표를 −0.100 m로 맞추고 높이와 속도가 안정된 뒤 양팔을 몸 쪽으로 부드럽게 접는다. 베이스 정렬 후 집는 손만 곡선을 따라 물체 위로 뻗으며 손가락을 펼친다. `pick`은 베이스와 리프트 목표를 유지하고 하강, 파지, 연속 상승, 접촉 유지 확인을 수행한다. 50 Hz 기준 176프레임(3.52초)이다. 손목 하강이 끝나기 약 0.17초 전부터 손가락을 닫고 상승 중에도 손가락을 조절한다. 학습 동작에는 해당 팔 7축과 손 7축만 사용한다. `grasp`와 `deliver_mochi`에서 수집할 때는 하위 단계 `pick`만 잘라낸다. `place`에는 리프트 동작이 포함된다.
+
+[찹쌀떡 위치 회귀 검사](tests/check_mochi_positions.py)는 별도 MuJoCo 장면에서 블루베리 한 개를 놓고 기존 정렬 경로가 열렸던 70개 위치의 138개 손·위치 조합을 검사한다. Align 이후 60 ms와 500 ms를 각각 기다린 뒤 Pick을 실행한다. 선택한 팔과 손 외의 목표가 변하지 않는지, 4초 안에 집고 1.5초 뒤에도 80 mm 이상 들고 있는지 검사한다. 혼합 진열 검사에서는 매 물리 스텝마다 양팔과 손이 선반이나 주변 상품에 닿지 않는지 검사한다. ASPIRE는 이 검사의 결과 집계에만 사용한다. 두 저장소가 같은 상위 폴더에 있을 때 아래 명령으로 실행한다.
+
+```bash
+PYTHONPATH=.:../ASPIRE/src .venv/bin/python tests/check_mochi_positions.py
+# 혼합 진열에서 앞줄 블루베리를 치운 뒤 양손으로 귤 찹쌀떡을 각각 집고 주변 물체 위치를 확인한다.
+PYTHONPATH=.:../ASPIRE/src .venv/bin/python tests/check_mochi_positions.py --mixed
+```
+
+**블루베리 크림치즈 찹쌀떡**은 진열 설정에서 선택하고 빈 트레이로 시작한다. 집고 오래 대기하면 미끄러질 수 있으므로 **Task Manager Simulator → New Plan**에 아래 세 줄을 입력하고 **Submit New Revision**으로 연속 실행하는 것을 권장한다.
+
+```text
+grasp/right/mochi_blueberry
+align_place/right/mochi_blueberry
+place/right/mochi_blueberry
+```
+
+왼손은 세 줄의 `right`를 모두 `left`로 바꾼다. 진열 직후 `PYTHONPATH=. .venv/bin/python tests/check_gui_breadbag.py run right mochi_blueberry`로 검사할 수 있다.
+
+**빵 봉투**는 빈 트레이에서 시작한다. 오른손으로 집어 놓으려면 Run Grasp와 Run Place에서 각각 `빵 봉투`와 `right`를 선택한다. 진열된 봉투가 여러 개면 로봇 쪽의 첫 봉투를 선택한다. [실행 검사](tests/check_gui_breadbag.py)는 초기 상태에서 `PYTHONPATH=. .venv/bin/python tests/check_gui_breadbag.py run right`로 실행한다. 전용 시뮬레이터의 실행 폴더에 맞춰 `run`을 바꾸고 왼손은 `left`를 지정한다.
+
+CLI로 오른손 콜라 집기와 놓기를 실행하려면 다음 명령을 순서대로 실행한다. 각 명령의 `how: finished`를 확인한 뒤 다음 단계로 넘어간다.
 
 ```bash
 ./ctl play grasp/right/cola --wait
@@ -172,7 +200,7 @@ PYTHONPATH=.:ros2 .venv/bin/python tests/check_plan_executor.py
 ## 구성
 
 - `scene.py`가 기본 주문 `order.json`의 수량과 진열 템플릿 `order-cans-4x3-pizzas-1x4.json`으로 초기 배치를 만든다. 로봇 모델과 카메라 보정값은 `assets/`, `ref/`에 있다.
-- [도구 카탈로그](ros2/tool_catalog.py)가 GUI와 ROS에서 쓰는 20개 도구 ID를 정의한다. [집기](pick_tools.py)와 [놓기](place_tools.py) 루틴이 시뮬레이터의 관절 목표와 접촉 상태를 다룬다.
+- [도구 카탈로그](ros2/tool_catalog.py)가 GUI와 ROS에서 쓰는 40개 도구 ID를 정의한다. [집기](pick_tools.py)와 [놓기](place_tools.py), [빵 봉투와 블루베리 찹쌀떡](package_tools.py) 루틴이 시뮬레이터의 관절 목표와 접촉 상태를 다룬다.
 - `skills/`에는 지시문당 100개씩 총 400개의 30 Hz 제어 궤적과 정렬용 초기 관절값이 있다. `layouts/`에는 GUI용 24개 재생 동작이 있다.
 - `robosimstudio_real2sim_agent/`는 GUI 폴더와 ROS 제어에 필요한 로컬 변경을 포함한 라이브 서버다. 물리 엔진은 requirements.txt의 RoboSimStudio 리비전을 사용한다.
 - `ros2/`에는 독립 Behavior Manager, Jazzy 브리지, DEUX 사용자 정의 메시지와 관제 웹 서버가 있다. Docker를 사용할 수 있는 환경에서 GUI를 먼저 열고 별도 터미널에서 `./ros2/start`를 실행한다. 기본 ROS_DOMAIN_ID는 80이다. 토픽 및 서비스는 [ROS 사용법](ros2/README.md)을 참고한다.

@@ -12,6 +12,8 @@ def landing_xy(tray, kinds, supported, side, target, counts):
     heading = np.deg2rad(tray[2])
     long_axis = np.array([np.cos(heading), np.sin(heading)])
     short_axis = np.array([-long_axis[1], long_axis[0]])
+    if counts.get("mochi") == 2:
+        return center + (-.072 if supported else .072) * long_axis
     cans = counts.get("cola", 0)
     if sum(counts.values()) == 1:
         return center
@@ -114,7 +116,7 @@ def transport(motion, side, target, context, prior):
         raise RuntimeError(f"{target}: could not center the object above its landing point")
 
 
-def release(motion, side, target, context, prior):
+def release(motion, side, target, context, prior, *, release_q=None):
     sim = motion.sim
     tray, kinds = context["tray"], context["kinds"]
     kind = kinds[target]
@@ -174,15 +176,17 @@ def release(motion, side, target, context, prior):
     arm_travel = wrist[2] - motion.wrist_pose()[0][2] - (initial_lift - motion.measured(axes[3:4])[0])
     print(f"Lowered {target} with arm by {arm_travel:.3f} m; support verified before opening", flush=True)
 
-    yield from motion.move(motion.fingers, panel.gripper.open_q, .65)
+    yield from motion.move(motion.fingers, panel.gripper.open_q if release_q is None else release_q, .65)
     panel.grip_request = 0.
     for _ in range(round(1.5 * hz)):
         yield
         if supported() and target not in contacts(sim)[side]:
             break
-    lift_first = kind == "cola"
+    lift_first = kind == "cola" or release_q is not None
     if lift_first:
         yield from motion.move(axes[3:4], [motion.values[axes[3]] + .18], 2.)
+    if release_q is not None:
+        yield from motion.move(motion.fingers, panel.gripper.open_q, .5)
     yaw = motion.values[axes[2]]
     retreat = motion.values[axes[:2]] - .13 * np.array([np.cos(yaw), np.sin(yaw)])
     origin = np.asarray(context["origin"][:2])

@@ -20,3 +20,13 @@ def delivery_steps(counts, stock, present):
             side = "left" if kind == "gopizza" or beside_stack or i % 2 else "right"
             steps.extend(f"{phase}/{side}/{kind}/{i+1}" for phase in PHASES)
     return [*steps, "verify_order"]
+
+
+def mochi_steps(items):
+    if (not isinstance(items, list) or len(items) != 2 or items[0] == items[1]
+            or not all(isinstance(n, str) and n.startswith("mochi_") and n.isidentifier() for n in items)):
+        raise ValueError("Expected two distinct mochi on the shelf")
+    # Approach the deeper slot with the left hand to clear the neighbouring stock.
+    steps = [f"{phase}/{side}/{item}" for side, item in zip(("right", "left"), items)
+             for phase in ("align_pick", "pick", "align_place", "place")]
+    return [*steps, "verify_order"]

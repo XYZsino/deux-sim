@@ -11,9 +11,9 @@ ROS 2 Jazzy의 `/deux_sim` 브리지가 시뮬레이터와 연결된다. 독립 
 | 1 · 기본 제어 | `solve_ik`, `execute_trajectory`, `close_gripper` | 관절 해만 구하거나, 준비된 관절 궤적을 실행하거나, 손을 닫을 때 사용한다. 손 닫기만으로 물체가 들렸는지는 확인할 수 없다. |
 | 2 · 인식과 모션 계획 | `localize_object`, `plan_motion`, `move_to_pose` | 물체의 가시 표면 위치를 추정하고 에이전트가 목표 손목 자세를 정한다. 궤적을 먼저 검토하려면 `plan_motion`, 도달까지 한 번에 요청하려면 `move_to_pose`를 호출한다. |
 | 3 · 카페 작업 | `align_pick`, `pick`, `grasp`, `align_place`, `place` | 손과 물체를 지정해 집거나 트레이에 놓는다. `grasp`는 집기 정렬과 집기를 연속 실행한다. 물체를 쥔 뒤에는 `align_place → place` 순서로 놓는다. |
-| 4 · 계획 실행 | `submit_plan`, `sync_skill_list`, `get_plan` | 도구 ID, `deliver_order`, JSON 스킬을 섞은 목록을 제출한다. revision으로 교체·정지하거나 ID로 결과를 조회한다. |
+| 4 · 계획 실행 | `submit_plan`, `sync_skill_list`, `get_plan` | 도구 ID, `deliver_order`, `deliver_mochi`, JSON 스킬을 섞은 목록을 제출한다. revision으로 교체·정지하거나 ID로 결과를 조회한다. |
 
-레벨 3의 도구 ID는 `동작/손/물체` 형식이다. 5개 동작, 2개 손(`left`, `right`), 2개 물체 종류(`cola`, `gopizza`)로 20개 조합이 있다. 오른손으로 콜라를 트레이에 놓는 계획의 예는 `[grasp/right/cola, align_place/right/cola, place/right/cola]`다. [개별 작업 서비스](#실행-완료를-기다리는-도구-서비스) · [관측과 팔 조작](#관측과-팔-조작을-조합하는-서비스) · [계획 제출](#에이전트의-전체-계획-실행)
+레벨 3의 도구 ID는 `동작/손/물체` 형식이다. 5개 동작, 2개 손(`left`, `right`), 4개 물체 종류(`cola`, `gopizza`, `breadbag`, `mochi_blueberry`)로 40개 조합이 있다. 오른손으로 콜라를 트레이에 놓는 계획의 예는 `[grasp/right/cola, align_place/right/cola, place/right/cola]`다. [개별 작업 서비스](#실행-완료를-기다리는-도구-서비스) · [관측과 팔 조작](#관측과-팔-조작을-조합하는-서비스) · [계획 제출](#에이전트의-전체-계획-실행)
 
 ## 제어 및 관측 토픽
 
@@ -79,7 +79,7 @@ ros2 topic echo /arm/joint_states --once
 
 ### 실행 완료를 기다리는 도구 서비스
 
-각 서비스는 `side`(`left`, `right`)와 `object`(`cola`, `gopizza`)를 받는다.
+각 서비스는 `side`(`left`, `right`)와 `object`(`cola`, `gopizza`, `breadbag`, `mochi_blueberry`)를 받는다.
 
 | 서비스 | ROS 타입 | 성공 시점 |
 |---|---|---|
@@ -88,6 +88,10 @@ ros2 topic echo /arm/joint_states --once
 | `/deux_sim/align_place` | `deux_sim_msgs/srv/Tool` | 물체를 쥔 상태로 트레이에 정렬 완료 |
 | `/deux_sim/place` | `deux_sim_msgs/srv/Tool` | 같은 손·물체로 정렬한 뒤 트레이에 놓고 안정성 확인 |
 | `/deux_sim/grasp` | `deux_sim_msgs/srv/Grasp` | 집기 정렬과 파지 모두 완료 |
+
+블루베리 크림치즈 찹쌀떡은 진열 설정에서 추가한다. 빈 트레이로 시작해 `grasp/right/mochi_blueberry`, `align_place/right/mochi_blueberry`, `place/right/mochi_blueberry` 순으로 실행한다. 왼손은 세 단계 모두 `left`를 쓴다. 대상은 시뮬레이터의 물체 자세로 찾으며 `observe_shelf`의 검출 종류에는 포함되지 않는다.
+
+빵 봉투는 선반에 세운 상태에서 시작한다. `grasp/right/breadbag`은 정렬 후 접힌 윗부분을 쥐고 8 cm 이상 들어 올린다. `align_place/right/breadbag`은 빈 트레이 중앙으로 운반하고 `place/right/breadbag`은 트레이에 안정적으로 놓이고 손에서 떨어졌는지 확인한다. 빵 봉투와 블루베리 찹쌀떡 모두 놓은 뒤의 방향은 성공 판정에 사용하지 않는다. 왼손은 세 단계 모두 `left`를 지정한다. 기본 주문에는 봉투가 포함되지 않는다.
 
 오른손으로 콜라를 집어 트레이에 놓으려면 아래 명령을 순서대로 호출하고 각 응답의 `success`를 확인한다.
 
@@ -114,7 +118,7 @@ Python 에이전트에서 `deux_sim_msgs.srv`의 아래 타입으로 ROS 클라�
 
 위치와 자세는 `base_link` 기준이다. 자세는 `/deux/{side}/ee_pose`와 같은 손목 프레임을 사용하며 방향은 단위 쿼터니언(x, y, z, w)이다. 팔 관절 순서는 선택한 팔의 1~7번이다. 계획 모델은 URDF의 관절 속도 한계와 0.8 rad/s 중 작은 값을 사용한다. 외부 위치 궤적은 1 rad/s(수치 허용치 1%), 시작 오차 0.05 rad 이내만 허용한다.
 
-현재 장면의 인스턴스 이름을 사용한다. 기본 진열은 `cola`, `cola_2`, `gopizza`, `gopizza_2`다. 기본 카메라는 `right_wrist_rgb`이며 `left_wrist_rgb`와 `zed2i_left`도 지정할 수 있다. 물체가 가려져 유효한 깊이 픽셀이 없으면 실패한다. 예를 들어 초기 장면에서 왼쪽 손목 카메라로 콜라를 찾는 명령은 다음과 같다.
+현재 장면의 인스턴스 이름을 사용한다. 기본 진열은 `cola`, `cola_2`, `gopizza`, `gopizza_2`, `breadbag`이다. 기본 카메라는 `right_wrist_rgb`이며 `left_wrist_rgb`와 `zed2i_left`도 지정할 수 있다. 물체가 가려져 유효한 깊이 픽셀이 없으면 실패한다. 예를 들어 초기 장면에서 왼쪽 손목 카메라로 콜라를 찾는 명령은 다음과 같다.
 
 ```bash
 ros2 service call /deux_sim/localize_object deux_sim_msgs/srv/LocalizeObject "{object: cola, camera: left_wrist_rgb}"
@@ -177,7 +181,7 @@ ROS_DOMAIN_ID=80 ros2 bag record -s mcap -o deux_pick \
 
 ### 에이전트의 전체 계획 실행
 
-에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 `grasp/right/cola` 같은 도구 ID, `deliver_order` 또는 지원하는 JSON 스킬 문자열이다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
+에이전트는 `/deux_sim/submit_plan` 서비스(`deux_sim_msgs/srv/SubmitPlan`)에 고유한 `plan_id`와 실행 순서대로 정렬한 `steps`를 한 번 보낸다. 각 단계는 `grasp/right/cola` 같은 도구 ID, `deliver_order`, `deliver_mochi` 또는 지원하는 JSON 스킬 문자열이다. 에이전트의 ROS 환경에도 이 레포의 `ros2/src/deux_sim_msgs` 패키지를 빌드하고 source한다. 제공된 컨테이너에는 이미 설치되어 있다.
 
 ```bash
 ros2 service call /deux_sim/submit_plan deux_sim_msgs/srv/SubmitPlan \
@@ -186,6 +190,8 @@ ros2 topic echo /deux_sim/plan_status --qos-durability transient_local
 ```
 
 서비스의 accepted는 전체 계획 접수를 뜻한다. 실행기는 모든 도구 이름을 먼저 검증하고 현재 단계의 물리 동작이 성공하면 다음 단계를 실행한다. 상태 토픽은 JSON 문자열로 최신 계획의 plan_id, state, 0부터 시작하는 step_index, step, completed, total, error를 제공한다. state는 pending, running, preempting, preempted, superseded, succeeded, failed, interrupted 중 하나다. 실패하면 해당 단계에서 종료된다. 에이전트는 현재 물체·로봇 상태를 확인하고 수정된 단계를 새 ID로 제출할 수 있다.
+
+`steps: [deliver_mochi]`는 두 개의 포장 찹쌀떡을 옮기는 별도 계획이다. Manager는 `delivery/mochi_snapshot`으로 선반 앞쪽의 두 인스턴스 ID를 읽고, 각 물체의 `align_pick → pick → align_place → place`와 최종 `verify_order`로 분해한다. 네 맛 모두 지원하며 시뮬레이터의 물체 자세를 사용한다. 두 손과 트레이가 비어 있어야 하며 진열된 찹쌀떡이 두 개 미만이면 이동 전에 실패한다. 최종 결과 `delivered`는 트레이에 놓인 두 물체의 ID다.
 
 GUI의 **Run** 버튼은 루틴을 계획(`gui-…`)으로 제출한다. **Run deliver_order**는 트레이에 부족한 품목마다 `detect → navigate → align → pick → transport → place → verify`를 실행하고 마지막에 `verify_order`로 수량과 안정성을 확인한다. 예를 들어 `pick/left/gopizza/2`는 두 번째 피자를 왼손으로 집는 단계다. 각 단계는 해당 계획 안에서만 유효하며 ROS 개별 명령으로 노출되지 않는다. `grasp`도 `align_pick → pick`으로 분해한다. `completed`와 `total`은 상위 단계 수를 유지한다. 하위 단계는 `children`에 상위 인덱스별로 저장하고 실행 중인 하위 인덱스와 이름은 `child_index`, `child_step`, 측정 결과는 `child_results`에 기록한다.
 
@@ -207,7 +213,7 @@ ROS_DOMAIN_ID=193 ./ros2/start --manager
 
 - 독립 Manager만 `/deux_sim/submit_plan`, `/deux_sim/sync_skill_list`, `/deux_sim/get_plan`을 제공하고 `plan_status`, `behavior_status`를 발행한다. 시뮬레이터는 Manager를 생성하지 않는다. Manager가 없거나 바쁘면 GUI Run 요청을 거절한다.
 - 별도 컨테이너 이름은 `${DEUX_ROS_CONTAINER:-deux-sim-ros}-manager`다. Manager에는 시뮬레이터 제어 소켓을 마운트하지 않는다. `${DEUX_RUN_DIR:-run}/behavior/plans.sqlite3`를 단일 소유 스레드에서 관리한다. 이전 `run/plans.sqlite3`는 자동 이전하지 않는다. 이전 기록만 보려면 대시보드에 `--run-dir run`을 지정한다.
-- 공통 실행기는 팔 `move_joints`와 `execute_trajectory`를 `FollowJointTrajectory`로 변환한다. 리프트 포함 `move_joints`, `move_wrist`, `move_to_pose`, `navigate_to`, `set_gripper`, `close_gripper`, `groot_pick`, 카페 도구 20종과 장면 루틴은 `/deux_sim/run_skill` 액션(`deux_sim_msgs/action/RunSimSkill`)으로 실행한다. 이 내부 액션은 Manager가 보낸 목표만 처리한다. 알 수 없는 단계나 잘못된 인자가 있으면 시작 전 전체 요청을 거절한다. 양팔 관절값은 `/arm/joint_states`, 모드는 `/state/status`, 시뮬레이터 세션과 접촉 정보는 `/deux_sim/tool_status`에서 읽는다. 이 실행 구성은 시뮬레이터 전용이다.
+- 공통 실행기는 팔 `move_joints`와 `execute_trajectory`를 `FollowJointTrajectory`로 변환한다. 리프트 포함 `move_joints`, `move_wrist`, `move_to_pose`, `navigate_to`, `set_gripper`, `close_gripper`, `groot_pick`, 카페 도구 40종과 장면 루틴은 `/deux_sim/run_skill` 액션(`deux_sim_msgs/action/RunSimSkill`)으로 실행한다. 이 내부 액션은 Manager가 보낸 목표만 처리한다. 알 수 없는 단계나 잘못된 인자가 있으면 시작 전 전체 요청을 거절한다. 양팔 관절값은 `/arm/joint_states`, 모드는 `/state/status`, 시뮬레이터 세션과 접촉 정보는 `/deux_sim/tool_status`에서 읽는다. 이 실행 구성은 시뮬레이터 전용이다.
 - Manager는 전체 계획을 검증하고 각 단계의 시작, 기한, 결과, 취소, 인계 및 SQLite 기록을 담당한다. 시뮬레이터는 한 번에 한 단계의 Generator를 실행하고 결과와 cuRobo·VLA 진행 상태를 반환한다. 두 액션은 같은 실행 슬롯을 사용한다.
 - GUI Run, Task Manager Simulator, ROS 계획 서비스 모두 Manager의 `skill_runtime.execute_step`에서 복합 동작을 분해한다. `deliver_order`가 시작될 때마다 Manager가 `RunSimSkill`의 내부 요청 `delivery/snapshot`으로 주문량, 재고, 트레이 수량을 읽는다. `composites.delivery_steps`가 부족한 품목, 사용할 손, 순서를 결정한다. 시뮬레이터는 해당 계획과 세션의 인식 정보와 파지 상태를 유지하면서 요청받은 한 단계만 실행한다. `skill_timeout_sec`는 상태 조회 및 하위 동작마다 새로 적용한다.
 - `/deux_sim/grasp` 및 집기 Trigger도 Manager에 한 단계 계획을 제출한다. Trigger 응답의 음수 `serial`은 시뮬레이터 스크립트와 구별하는 번호다. 장기 이력과 선점 결과는 함께 반환한 `episode_id`, `plan_id`로 `get_plan`에서 조회한다. 나머지 개별 도구 서비스와 직접 CLI 재생은 기존 경로를 유지한다.
@@ -336,7 +342,7 @@ docker exec -i deux-sim-ros bash -c 'source /ws/install/setup.bash && python3 -'
 
 | 서비스 | 요청 | 결과 |
 |---|---|---|
-| `observe_shelf` | 빈 요청 | RGB-D 시각 추적 ID, 종류, 월드 XYZ(m), 관측 시뮬레이션 시각(s). 리셋·장면 재구성 시 ID를 새로 부여한다. |
+| `observe_shelf` | 빈 요청 | RGB-D 시각 추적 ID, 종류(`cola`, `gopizza`, `breadbag`), 월드 XYZ(m), 관측 시뮬레이션 시각(s). 리셋·장면 재구성 시 ID를 새로 부여한다. |
 | `navigate_to` | 월드 x, y(m), yaw(rad) | 비용지도 주행 후 실측 x, y, yaw |
 | `move_wrist` | side, base_link 상대 target(Pose), seconds | 로컬 IK와 관절 보간 후 실측 손목 Pose(base_link) |
 | `set_gripper` | side, close(true/false) | 실제 손가락 관절값과 시뮬레이터 접촉 물체 이름. 접촉만으로 파지 성공을 판정하지 않는다. |

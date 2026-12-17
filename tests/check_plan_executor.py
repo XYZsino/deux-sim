@@ -72,8 +72,8 @@ def pick(side, kind, align, sim, session, stopping=None):
     if stopping():
         raise ToolStopped()
 
-bound = bind_tools(pick, fail)
-assert set(bound) == set(TOOLS) and len(bound) == 20
+bound = bind_tools(pick, fail, fail)
+assert set(bound) == set(TOOLS) and len(bound) == 40
 live.routines = lambda: bound
 grasp = "grasp/right/cola"
 assert submit(manager(live), "complete-grasp", [grasp])[0]

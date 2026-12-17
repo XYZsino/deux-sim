@@ -85,7 +85,7 @@ class RosSkills:
 
     def bind(self, step, *, gui, revision):
         routines = self.tool.get("gui", {}).get("steps", []) if gui else TOOLS
-        skill = bind(step, [step], gui=True) if step == "deliver_order" else bind(step, routines, gui=gui)
+        skill = bind(step, [step], gui=True) if step in ("deliver_order", "deliver_mochi") else bind(step, routines, gui=gui)
         if not arm_action(skill) and not self.sim.server_is_ready():
             raise ValueError("Simulator skill server not ready")
         return skill
@@ -231,7 +231,7 @@ class ManagerNode(Node):
     async def grasp_request(self, req, res):
         path = f"grasp/{req.side}/{req.object}"
         if path not in GRASPS:
-            res.message = "Expected side left/right and object cola/gopizza."
+            res.message = "Expected side left/right and object cola/gopizza/breadbag/mochi_blueberry."
             return res
         self.start_grasp(path, req, res)
         if res.success:

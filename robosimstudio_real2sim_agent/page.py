@@ -110,32 +110,48 @@ class LiveSession(StudioSession):
         self.host.refresh_live(force=True)
 
     def _build_buttons(self) -> None:
-        """One button per routine the scene file binds, and Reset beside them; the main thread acts on a click."""
+        """Queue the selected routine on click. The main thread owns execution."""
         gui = self.server.gui
-        names = list(self.host.routine_names())
+        names = self.host.routine_names()
         if not names:
             return
-
         tools = self.host.ns.get("routine_tools", {})
+        objects = self.host.ns.get("routine_objects")
 
         def add_run(name: str) -> None:
-            button = gui.add_button(f"Run {tools[name].label if name in tools else name}")
-            button.on_click(lambda _event, name=name: self.host.clicks.put(("play", name)))
+            button = gui.add_button(f"Run {name}")
+            button.on_click(lambda _event: self.host.clicks.put(("play", name)))
             self.buttons[name] = button
 
-        groups: dict[str, list[str]] = {}
+        def add_tools(group, members):
+            labels = {objects[t.kind] if objects is not None else t.kind: t.kind for t in members}
+            hands = tuple(dict.fromkeys(t.side for t in members))
+            with gui.add_folder(f"Run {group}", expand_by_default=False):
+                obj = gui.add_dropdown("Object", options=tuple(labels))
+                hand = gui.add_dropdown("Hand", options=hands)
+                for action in sorted({t.action for t in members}):
+                    label = action.replace("_", " ").title()
+                    button = gui.add_button(label)
+                    button.on_click(lambda _event, action=action: self.host.clicks.put(
+                        ("play", f"{action}/{hand.value}/{labels[obj.value]}")))
+                    self.buttons[action] = button
+
+        groups = {}
+        layouts = []
         for name in names:
-            if name.startswith("layout_") and "/" in name:
-                group = "Layout"
-            elif name in tools and tools[name].group:
-                group = tools[name].group
+            if name in tools:
+                tool = tools[name]
+                if objects is None or tool.kind in objects:
+                    groups.setdefault(tool.group, []).append(tool)
+            elif name.startswith("layout_") and "/" in name:
+                layouts.append(name)
             else:
                 add_run(name)
-                continue
-            groups.setdefault(group, []).append(name)
         for group, members in groups.items():
-            with gui.add_folder(f"Run {group}", expand_by_default=False):
-                for name in members:
+            add_tools(group, members)
+        if layouts:
+            with gui.add_folder("Run Layout", expand_by_default=False):
+                for name in layouts:
                     add_run(name)
         reset = gui.add_button("Reset")
         # The same request the Simulation folder's Reset makes.

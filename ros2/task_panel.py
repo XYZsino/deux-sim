@@ -14,7 +14,7 @@ class TaskPanel:
         with gui.add_folder("Task Manager Simulator", expand_by_default=False):
             self.status = gui.add_markdown("Manager 연결 대기")
             self.current = gui.add_text("Current Skill", "", disabled=True)
-            skill = gui.add_dropdown("Skill", options=(*sorted(tools), "deliver_order"))
+            skill = gui.add_dropdown("Skill", options=(*sorted(tools), "deliver_order", "deliver_mochi"))
             add = gui.add_button("+ Add Skill")
             self.steps = gui.add_text("New Plan", "", multiline=True, hint="한 줄에 도구 ID 또는 JSON 한 개")
             self.submit = gui.add_button("Submit New Revision", disabled=True)

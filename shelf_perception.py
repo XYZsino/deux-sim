@@ -6,10 +6,13 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial import ConvexHull, QhullError
 
 
+HEIGHTS = {"cola": .122, "gopizza": .02425, "breadbag": .17376}
+
+
 def _center(points, kind, shelf_z):
     if len(points) < 20:
         return None
-    height = {"cola": .122, "gopizza": .02425}[kind]
+    height = HEIGHTS[kind]
     top = np.max(points[:, 2])
     bottom = top - height
     if abs(bottom - shelf_z) > .004:
@@ -37,8 +40,9 @@ def _center(points, kind, shelf_z):
             hull = ConvexHull(xy_points)
         except QhullError:
             return None
-        # Reject a partially hidden box before centering its oriented footprint.
-        if hull.volume < .80 * .09 * .18:
+        # Reject a partially hidden item before centering its oriented footprint.
+        footprint = (.101, .128) if kind == "breadbag" else (.09, .18)
+        if hull.volume < .80 * np.prod(footprint):
             return None
         edges = xy_points[hull.vertices]
         vectors = np.roll(edges, -1, axis=0) - edges
@@ -47,7 +51,7 @@ def _center(points, kind, shelf_z):
         along_box, across_box = edges @ axes.T, edges @ across.T
         extents = np.column_stack((np.ptp(along_box, axis=0), np.ptp(across_box, axis=0)))
         index = np.argmin(np.prod(extents, axis=1))
-        if np.any(abs(np.sort(extents[index]) - [.09, .18]) > .008):
+        if np.any(abs(np.sort(extents[index]) - footprint) > .008):
             return None
         mid_a = .5 * (along_box[:, index].min() + along_box[:, index].max())
         mid_b = .5 * (across_box[:, index].min() + across_box[:, index].max())
@@ -69,7 +73,7 @@ def detect_frame(rgb, depth, camera, shelf_z):
     rows, cols = np.ogrid[:depth.shape[0], :depth.shape[1]]
     ray_z = (cols-k[0, 2])*pose[2, 0]/k[0, 0] + (rows-k[1, 2])*pose[2, 1]/k[1, 1] + pose[2, 2]
     elevation = ray_z*depth + pose[2, 3] - shelf_z
-    foreground = np.isfinite(depth) & (depth > camera.near) & (elevation > .0015) & (elevation < .126)
+    foreground = np.isfinite(depth) & (depth > camera.near) & (elevation > .0015) & (elevation < .178)
     components, _ = ndimage.label(foreground, structure=np.ones((3, 3), dtype=bool))
     detections = []
     for index, region in enumerate(ndimage.find_objects(components), start=1):
@@ -81,16 +85,20 @@ def detect_frame(rgb, depth, camera, shelf_z):
         col += region[1].start
         top = np.max(elevation[row, col])
         red, green, blue = np.asarray(rgb)[row, col, :3].astype(np.int16).T
-        if abs(top - .122) <= .004:
+        if abs(top - HEIGHTS["cola"]) <= .004:
             kind = "cola"
             # A visible red can body or lip distinguishes the can from similarly sized fixtures.
             colored = (red > 1.5*green+10) & (red > 1.5*blue+10)
-        elif abs(top - .02425) <= .004:
+            if np.mean(colored) < .025:
+                continue
+        elif abs(top - HEIGHTS["gopizza"]) <= .004:
             kind = "gopizza"
             colored = (red > green+20) & (green > blue+10)
+            if np.mean(colored) < .20:
+                continue
+        elif abs(top - HEIGHTS["breadbag"]) <= .004:
+            kind = "breadbag"
         else:
-            continue
-        if np.mean(colored) < (.025 if kind == "cola" else .20):
             continue
         z = depth[row, col]
         optical = np.column_stack(((col-k[0, 2])*z/k[0, 0], (row-k[1, 2])*z/k[1, 1], z))

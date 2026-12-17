@@ -1,5 +1,5 @@
 """Verify order expansion without importing the simulator."""
-from ros2.composites import delivery_steps
+from ros2.composites import delivery_steps, mochi_steps
 
 stock = {"gopizza": 2, "cola": 2}
 steps = delivery_steps(stock, stock, {"gopizza": 1})
@@ -14,3 +14,17 @@ for counts, present in [({"cola": 3}, {}), ({"cola": 1}, stock), ({"cola": -1}, 
     except (ValueError, RuntimeError):
         pass
 print("Delivery expansion, tray resume and invalid stock passed.")
+
+
+pair = ["mochi_caramel", "mochi_choco_banana"]
+phases = ("align_pick", "pick", "align_place", "place")
+assert mochi_steps(pair) == ([f"{phase}/right/mochi_caramel" for phase in phases]
+                             + [f"{phase}/left/mochi_choco_banana" for phase in phases]
+                             + ["verify_order"])
+for invalid in ([], pair[:1], pair * 2, [pair[0]] * 2, ["cola", pair[1]], ["mochi_bad/id", pair[1]]):
+    try:
+        mochi_steps(invalid)
+        raise AssertionError("Invalid mochi snapshot accepted")
+    except ValueError:
+        pass
+print("Two distinct mochi and child sequence passed.")

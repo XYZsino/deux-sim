@@ -61,6 +61,12 @@ def check_rgbd_and_tracking():
     assert not detect_frame(np.full_like(rgb, 100), depth, cam, 0.)
     assert not detect_frame(rgb, np.ones_like(depth), cam, 0.)
 
+    bag = (abs(u*(1-.17376)) < .0505) & (abs(v*(1-.17376)) < .064)
+    bags = detect_frame(rgb, np.where(bag, 1-.17376, 1.), cam, 0.)
+    assert len(bags) == 1 and bags[0].kind == "breadbag"
+    assert np.linalg.norm(bags[0].xyz) < .002
+    assert not detect_frame(rgb, np.where(bag & (u < 0), 1-.17376, 1.), cam, 0.)
+
     other = Detection("cola", np.array([.08, -.2, 0]), {"shelf_overhead": can.copy()})
     tracker = ShelfTracker()
     first = tracker.update(items + [other], [])

@@ -32,7 +32,7 @@ def ee(data, side):
 
 
 def open_layout(folder, stack):
-    from scene import scene
+    from scene import restore_layout, scene
 
     meta = json.loads((folder / "meta.json").read_text())
     names = meta["joint_names"]
@@ -49,9 +49,7 @@ def open_layout(folder, stack):
     coords = model.jnt_qposadr[model.actuator_trnid[:, 0]]
     with np.load(folder / "steps.npz") as steps:
         actions = steps["action"]
-    with np.load(folder / "replay.npz") as initial:
-        data.qpos[:] = initial["qpos"][0]
-        data.qvel[:] = initial["qvel"][0]
+    restore_layout(folder, model, data)
     data.ctrl[:] = actions[0]
     data.qacc_warmstart[:] = 0
     mujoco.mj_forward(model, data)

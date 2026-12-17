@@ -6,7 +6,7 @@ import json
 import math
 import time
 
-from composites import delivery_steps
+from composites import delivery_steps, mochi_steps
 from tool_catalog import TOOLS
 
 
@@ -199,7 +199,10 @@ def execute_step(controller, plan, start):
     def stopping():
         return controller.pending_plan is not None
 
-    if name == "deliver_order":
+    if name == "deliver_mochi":
+        items = yield from execute(controller.execution.delivery_step("mochi_snapshot"), timeout, controller)
+        names = mochi_steps(items)
+    elif name == "deliver_order":
         snapshot = yield from execute(controller.execution.delivery_step("snapshot"), timeout, controller)
         if not isinstance(snapshot, dict) or set(snapshot) != {"counts", "stock", "present"}:
             raise ValueError("Missing delivery snapshot")
@@ -220,7 +223,7 @@ def execute_step(controller, plan, start):
             raise Handoff()
         plan.update(child_index=i, child_step=child)
         controller.save(plan, event="skill_child_started")
-        routine = controller.execution.delivery_step(child) if name == "deliver_order" else jobs[i][1](stopping)
+        routine = jobs[i][1](stopping) if name.startswith("grasp/") else controller.execution.delivery_step(child)
         result = yield from execute(routine, timeout, controller)
         if result is not None:
             plan.setdefault("child_results", {}).setdefault(key, {})[str(i)] = result

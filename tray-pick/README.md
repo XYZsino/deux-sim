@@ -23,3 +23,38 @@ PYTHONPATH=.. ../.venv/bin/python record_packing.py run/packing_demo --render-on
 녹화는 REPLAY와 라이브 장면의 물체가 일치하도록 `TRAY_SEED`를 지정한 서버에서 시작한다. 라이브 동작 중 장면 자세를 저장한 뒤, 전체 화면, ZED 왼쪽, 양쪽 손목을 각각 그려 `packing_4view.mp4`로 합친다. `packing.mp4`와 `box_detail.mp4`는 별도 RGB 영상이다. 사분할 합성에는 `ffmpeg`가 필요하다.
 
 찹쌀떡의 포장 꼬리를 제거하고 가로를 6% 늘린 메시를 다시 만들려면 `../.venv/bin/python make_mochi.py`를 실행한다. 박스의 접힘 부품과 로고를 다시 만들려면 `../.venv/bin/python make_bakery_box_details.py`를 실행한다.
+
+## 손잡이형 포장 상자
+
+**포장 상자** 메뉴에서 기존 상자와 손잡이형 상자의 열린 상태 및 닫힌 상태를 전환할 수 있다. `TRAY_BOX=handle`로 시작하면 열린 상태가 먼저 표시된다.
+
+손잡이형은 가로 44 cm, 앞뒤 28 cm, 내부 높이 19.7 cm이며, 닫았을 때 손잡이 꼭대기는 약 31 cm다. 두 상태는 고정된 형상이다. 포장 모션은 기존 9 cm 상자에 보정되어 있고, 깊은 상자는 에셋 미리보기 및 적재 검사에 사용한다.
+
+`PYTHONPATH=.. ../.venv/bin/python check_handle_box.py`는 열린 상자에 빵 봉투와 떡이 각각 3개씩 바닥에 서는지 확인한다. 손잡이와 옆 덮개 메시를 다시 만들려면 `../.venv/bin/python assets/make_handle_box_mesh.py`를 실행한다.
+
+## 데이터 수집 배치 미리보기
+
+`TRAY_MODE=collection ./ctl up --port 8926`으로 열린 손잡이형 상자와 수집 배치를 표시한다. UI에서 에피소드 번호를 불러오거나 **같은 배치의 타겟 / 손**으로 위치를 유지한 채 대상을 바꿀 수 있다.
+
+`python3 collection_plan.py --seed 0 > run/collection_plan_seed0.jsonl`로 1,800개 설정을 내보낸다. 빵과 떡 각각 왼쪽·왼손, 중앙·왼손, 중앙·오른손, 오른쪽·오른손에 225개씩 배정한다. 총 3~6개를 놓고 타겟과 같은 종류를 뒷줄에 하나 이상, 다른 종류를 트레이에 하나 이상 배치한다. 같은 `layout_id`는 물체 종류, ID 및 시작 좌표를 공유한다. UI와 파일에서 같은 시드를 쓰려면 `TRAY_COLLECTION_SEED`를 지정한다.
+
+**첫 프레임 bbox 보기**는 초기 ZED2i RGB에 목표 인스턴스의 경계를 초록색으로 표시한다. `collection_views.py`는 그 이미지를 에피소드 동안 고정하고 정면 및 양손목 RGB를 현재 상태에서 렌더링한다. 같은 종류·손에 대한 텍스트 지시는 동일하며, 목표 객체는 bbox가 지정한다.
+
+UI에서는 배치와 타겟을 미리 보고 오른손 포장 시연을 실행한다. 자동 파지 수집은 별도로 실행한다.
+
+## 자동 파지 수집
+
+저장 위치는 기본 시드에서 `run/pick_hold2s_seed0/`이다. 라운드당 600개, 8개 조건별 75개를 시도한다. 타겟을 든 뒤 0.4초간 안정화하고 마지막 2초(30 Hz, 60프레임) 동안 지정 손 접촉, 4.5 cm 초과 상승, 속도 1 cm/s 이하, 유지 시작점 기준 이동 5 mm 이하를 모두 검사한다. 방해 물체 접촉을 검사하고 같은 배치의 모든 시연이 통과할 때만 저장한다. 실패한 배치는 로그에 남긴다.
+
+```bash
+export PYTHONPATH=.:.. MUJOCO_GL=egl OPENBLAS_NUM_THREADS=1
+python collect_grasps.py --round 1 --pilot
+python check_auto_grasp.py
+python export_grasps.py --pilot
+python collect_grasps.py --round 1
+python collect_grasps.py --round 2
+python collect_grasps.py --round 3
+python export_grasps.py
+```
+
+완료된 배치와 검증된 영상은 재실행 시 건너뛴다. 전체 데이터셋 메타데이터는 모든 시연의 렌더링이 완료된 뒤 생성한다.

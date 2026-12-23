@@ -39,7 +39,10 @@ def capture(sim, session, routine, directory):
         np.savez(Path(directory)/"poses.npz", body_q=np.asarray(frames),
                  labels=np.asarray(sim.model.body_label),
                  fps=round(sim.pipeline.control_hz/every),
-                 seed=os.environ.get("TRAY_SEED", ""))
+                 seed=os.environ.get("TRAY_SEED", ""),
+                 mode=os.environ.get("TRAY_MODE", "packing"),
+                 episode=os.environ.get("TRAY_EPISODE", "1"),
+                 collection_seed=os.environ.get("TRAY_COLLECTION_SEED", "0"))
         return finished.value
     finally:
         action.close()
@@ -56,9 +59,12 @@ def render_take(directory, names=None):
     with np.load(directory/"poses.npz") as saved:
         poses, labels = saved["body_q"], saved["labels"]
         fps, seed = int(saved["fps"]), str(saved["seed"])
-    if not seed:
+        mode = str(saved["mode"]) if "mode" in saved else "packing"
+        if mode == "collection":
+            os.environ.update(TRAY_EPISODE=str(saved["episode"]), TRAY_COLLECTION_SEED=str(saved["collection_seed"]))
+    if not seed and mode != "collection":
         raise RuntimeError("A fixed tray seed is needed to rebuild the recorded scene")
-    os.environ.update(TRAY_SEED=seed, TRAY_MODE="packing", ROBOSIMSTUDIO_RENDERER="tiled")
+    os.environ.update(TRAY_SEED=seed, TRAY_MODE=mode, ROBOSIMSTUDIO_RENDERER="tiled")
     sim = run_scene_file(ROOT/"scene.py").sim
     if tuple(labels) != tuple(sim.model.body_label):
         raise RuntimeError("Replay scene bodies differ from the recorded scene")
@@ -130,7 +136,7 @@ def main():
     subprocess.run([ROOT / "ctl", "reset"], check=True)
     code = f"""
 from record_packing import capture
-live.start_script(capture(sim, session, routines["오른손으로 빵·떡 담기"], {str(directory)!r}),
+live.start_script(capture(sim, session, routines["오른손 포장 시연 (저장 안 함)" if collection_preview else "오른손으로 빵·떡 담기"], {str(directory)!r}),
                   name="Four-camera packing take", drives_page=True)
 """
     started = request(sock, {"cmd": "eval", "code": code}, timeout=30)
@@ -145,8 +151,8 @@ live.start_script(capture(sim, session, routines["오른손으로 빵·떡 담�
             if result.get("how") != "finished":
                 raise RuntimeError(status.get("last_error") or result)
             print("Live take saved; rendering four camera tracks", flush=True)
-            render_take(directory)
-            print(compose(directory), flush=True)
+            render_take(directory, args.view)
+            print(directory if args.view else compose(directory), flush=True)
             return
         time.sleep(1.)
     raise TimeoutError(f"Recording {serial} did not finish")

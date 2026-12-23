@@ -15,9 +15,13 @@ ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
 SHARED = ROOT.parent
 SHARED_ASSETS = SHARED / "assets"
+tray_mode = os.getenv("TRAY_MODE", "packing")
+collection_preview = tray_mode == "collection"
+box_style = "handle" if collection_preview else os.getenv("TRAY_BOX", "classic")
 sys.path.insert(0, str(ROOT))
 from deux_robot import register_deux
 from assets.bakery_box import WIDTH as BOX_WIDTH, add_bakery_box
+from assets.handle_box import HEIGHT as HANDLE_HEIGHT, add_handle_box
 
 physics = replace(rss.MUJOCO_500HZ, use_cuda_graph=False).with_backend(
     "*", rss.backend("mujoco", use_mujoco_cpu=True, enable_multiccd=True))
@@ -31,7 +35,10 @@ def recess_light(kit):
     lamp.CreateIntensityAttr(65000.)
     UsdGeom.Xformable(lamp).AddTranslateOp().Set(Gf.Vec3d(*station(-1.15,-.55,2.15)))
 
-scene = rss.Scene(cell="void", name="DEUX tray pickup", render=RenderSpec(environment="lab", scenery="cf_pickup_recess"), physics=physics)
+lighting = {} if box_style == "classic" else {"light_direction": (1.0, .40, -.75), "fill_lights": (((.60, -.80, -.45), .55),)}
+scene = rss.Scene(cell="void", name="DEUX tray pickup",
+                  render=RenderSpec(environment="lab", scenery="cf_pickup_recess", **lighting),
+                  physics=physics)
 from robosimstudio.robots import get_embodiment, get_gripper, register_gripper
 robot = get_embodiment(register_deux(source_drives=True))
 from layout import X, Y, Z, WIDTH, DEPTH, RIM, FLOOR, NEAR, arrange
@@ -42,17 +49,19 @@ def configure(builder, shapes):
     original_appearance(builder, shapes)
     lift_joint = builder.joint_label.index("deux/lift_joint")
     dof = builder.joint_qd_start[lift_joint]
-    if packing_demo:
+    if packing_demo or collection_preview:
         builder.joint_q[builder.joint_q_start[lift_joint]] = -.075
         builder.joint_target_q[dof] = -.075
     builder.joint_target_mode[dof] = int(newton.JointTargetMode.POSITION)
     builder.joint_target_ke[dof] = 30000.
     builder.joint_target_kd[dof] = 18000.
-    if packing_demo and len(positions) > 2:
+    if (packing_demo and len(positions) > 2) or collection_preview:
         # Approximate the right gripper's rubber pads in the simulation.
         fingertips = ("thumb_3", "index_2", "third_2")
+        sides = ("left", "right") if collection_preview else ("right",)
+        pads = {f"deux/{side}_hand_{tip}" for side in sides for tip in fingertips}
         for i, body in enumerate(builder.shape_body):
-            if body >= 0 and builder.body_label[body] in {f"deux/right_hand_{tip}" for tip in fingertips}:
+            if body >= 0 and builder.body_label[body] in pads:
                 builder.shape_material_mu[i] = 1.85
 
 original_appearance = robot.appearance
@@ -84,10 +93,23 @@ origin = np.array([6.03-.41-projection, -8-(.99+3.12)/2, .09])
 def station(x,y,z):
     return tuple(origin+[x,y,z])
 
-packing_demo = os.getenv("TRAY_MODE", "packing") == "packing"
-positions = arrange(os.getenv("TRAY_SEED"), packing=packing_demo)
+packing_demo = tray_mode == "packing"
+if collection_preview:
+    from collection_plan import plan_episodes
+    episodes = plan_episodes(int(os.getenv("TRAY_COLLECTION_SEED", "0")))
+    episode_id = int(os.getenv("TRAY_EPISODE", "1"))
+    if not 1 <= episode_id <= len(episodes):
+        raise ValueError(f"TRAY_EPISODE must be between 1 and {len(episodes)}")
+    episode = episodes[episode_id - 1]
+    positions = episode["positions"]
+    if os.getenv("TRAY_BATCH") == "1":
+        # Keep a constant body order for batch simulation and camera replay.
+        names = [f"{kind}_{i}" for kind in ("bread", "mochi") for i in range(1, 4)]
+        positions = {name: positions.get(name, (i, 0., -2.)) for i, name in enumerate(names)}
+else:
+    positions = arrange(os.getenv("TRAY_SEED"), packing=packing_demo)
 pick_reference = (X + NEAR, Y - .18, Z + FLOOR + .001)
-target = next(iter(positions))
+target = episode["target"] if collection_preview else next(iter(positions))
 mochi = target.startswith("mochi")
 base = (X + NEAR - .620, Y, origin[2])
 left = replace(robot.arms[0], home_q=(.55, -.5, 0., 1.94, 0., 0., 0.))
@@ -132,7 +154,12 @@ for name, x, y, z, hx, hy, hz in [
     scene.add(rss.slab(name="tray_"+name, at=(X+x,Y+y,Z+z), half=(hx,hy,hz), color=(.50,.33,.18)))
 
 box_origin = (X, Y-(WIDTH+BOX_WIDTH)/2-.022, Z)
-add_bakery_box(scene, box_origin)
+if box_style == "classic":
+    add_bakery_box(scene, box_origin)
+elif box_style in ("handle", "handle-closed"):
+    add_handle_box(scene, box_origin, closed=box_style == "handle-closed")
+else:
+    raise ValueError(f"Unknown TRAY_BOX style {box_style!r}")
 
 flavors = ("blueberry", "tangerine", "caramel", "choco_banana")
 for name, pos in positions.items():
@@ -143,12 +170,13 @@ for name, pos in positions.items():
     asset = rss.AssetSpec(path=str(folder/mesh), texture=str(folder/texture),
                           collision_paths=tuple(map(str, sorted(folder.glob("collision_*.obj")))))
     scene.add(rss.body(name=name, at=pos, quat=tuple(Rotation.from_euler("z",-90,degrees=True).as_quat()),
-                       asset=asset, mass=.08, friction=1.45 if packing_demo and bread else .8))
+                       asset=asset, mass=.08, friction=1.45 if (packing_demo or collection_preview) and bread else .8))
 scene.add(rss.CameraSpec(name="tray", eye=(X-.32,Y,1.99), look_at=(X,Y,1.16),
                          up=(1,0,0), width=1100, height=700, fov_y=37))
 scene.add(rss.CameraSpec(name="packing", eye=(X-.68,Y-.34,2.37), look_at=(X,Y-.23,1.20),
                          up=(0,0,1), width=1440, height=900, fov_y=46))
-scene.add(rss.CameraSpec(name="box_detail", eye=(X-.64,box_origin[1]-.24,1.53),
+box_eye = (X-.64,box_origin[1]-.24,1.53) if box_style == "classic" else (X-.74,box_origin[1]-.30,1.53)
+scene.add(rss.CameraSpec(name="box_detail", eye=box_eye,
                          look_at=(X,box_origin[1],1.27), up=(0,0,1),
                          width=1200, height=900, fov_y=45))
 kinds = positions
@@ -175,7 +203,14 @@ from pickup import lift
 from packing import pack
 
 routines = {"오른손으로 집기": partial(lift, target=target, contacts=hand_contacts)}
-if packing_demo:
+if collection_preview and episode["hand"] == "right":
+    routines = {"오른손 포장 시연 (저장 안 함)": partial(pack, targets=(target,), references={
+        "bread": pick_reference, "mochi": (pick_reference[0]-.003, *pick_reference[1:]),
+    }, box_origin=box_origin, contacts=hand_contacts, clearance_z=box_origin[2]+HANDLE_HEIGHT+.034)}
+elif box_style != "classic":
+    # The old place trajectory is calibrated for a 9 cm rim.
+    routines = {}
+elif packing_demo:
     routines = {"오른손으로 빵·떡 담기": partial(
         pack, targets=tuple(positions), references={
             "bread": pick_reference,
@@ -184,12 +219,96 @@ if packing_demo:
     )}
 
 
+def refresh_collection_panel(session):
+    from collection_views import PROMPT, collection_views
+
+    widgets = session.host_widgets
+    if "episode" not in widgets:
+        labels = {"bread": "소금빵", "mochi": "찹쌀떡", "left": "왼쪽",
+                  "center": "중앙", "right": "오른쪽"}
+        hand_label = {"left": "왼손", "right": "오른손"}
+
+        def describe(item):
+            return (f'{item["episode_id"]} · {labels[item["target_kind"]]} {item["target"].split("_")[1]} · '
+                    f'{labels[item["column"]]} · {hand_label[item["hand"]]}')
+
+        alternatives = {describe(item): item["episode_id"] for item in episodes
+                        if item["layout_id"] == episode["layout_id"]}
+        with session.host_folder:
+            session.server.gui.add_markdown(f'**수집 배치 {episode["layout_id"]}** · {len(positions)}개\n\n'
+                                            f'현재 타겟 {describe(episode)}\n\n'
+                                            + ("시연을 실행하면 지정한 물체 한 개를 상자에 담습니다."
+                                               if routines else "이 왼손 조건은 배치와 bbox를 확인할 수 있습니다.")
+                                            + " 학습 데이터 수집은 아직 연결되지 않았습니다.")
+            field = session.server.gui.add_number("에피소드 번호", initial_value=episode_id,
+                                                  min=1, max=len(episodes), step=1)
+            widgets["episode"] = field
+            load = session.server.gui.add_button("에피소드 불러오기")
+            preview = session.server.gui.add_button("첫 프레임 bbox 보기")
+            widgets["initial_body_q"] = session.host.sim.state.body_q.numpy()
+
+            @preview.on_click
+            def show_prompt(event):
+                widgets["pending_prompt"] = True
+
+            @load.on_click
+            def load_episode(event):
+                widgets["pending_episode"] = int(field.value)
+
+            if len(alternatives) > 1:
+                picker = session.server.gui.add_dropdown("같은 배치의 타겟 / 손", options=tuple(alternatives),
+                                                         initial_value=describe(episode))
+
+                @picker.on_update
+                def switch_target(event):
+                    widgets["pending_episode"] = alternatives[picker.value]
+
+        if session.live is not None:
+            session.live.show_frustums = False
+            session.live._frustums.value = False
+        session.aim_camera((X-.68,Y-.34,2.37), (X,Y-.23,1.20))
+
+    if not session.host.script and (pending := widgets.pop("pending_episode", None)):
+        os.environ["TRAY_EPISODE"] = str(pending)
+        session.host.cmd_reload()
+    elif not session.host.script and widgets.pop("pending_prompt", False):
+        sim = session.host.sim
+        initial = sim.model.state()
+        initial.body_q.assign(widgets["initial_body_q"])
+        with session.host_folder, collection_views(sim, target) as observe:
+            try:
+                views, box = observe(initial)
+            except ValueError as exc:
+                session.server.gui.add_markdown(str(exc))
+                return
+            if "prompt_preview" in widgets:
+                widgets["prompt_preview"].remove()
+            widgets["prompt_preview"] = session.server.gui.add_image(
+                views[PROMPT], label=f"ZED2i · {target} · {box}", format="png"
+            )
+
+
 def refresh_live_panel(session):
+    if collection_preview:
+        refresh_collection_panel(session)
+        return
     widgets = session.host_widgets
     if "shuffle" not in widgets:
         with session.host_folder:
+            options = {"기존 상자": "classic", "손잡이형 · 열린 상태": "handle",
+                       "손잡이형 · 닫힌 상태": "handle-closed"}
+            box_picker = session.server.gui.add_dropdown(
+                "포장 상자", options=tuple(options),
+                initial_value=next(label for label, value in options.items() if value == box_style),
+            )
+
+            @box_picker.on_update
+            def switch_box(event):
+                widgets["pending_box"] = options[box_picker.value]
+
             label = "찹쌀떡" if mochi else "소금빵"
             session.server.gui.add_markdown(
+                "손잡이형 상자 미리보기" if box_style != "classic" else
                 f"포장 시연 · 소금빵 {sum(n.startswith('bread') for n in positions)}개 · 찹쌀떡 {sum(n.startswith('mochi') for n in positions)}개" if packing_demo
                 else f"로봇 기준 앞줄 오른쪽 · **{label}**"
             )
@@ -207,8 +326,16 @@ def refresh_live_panel(session):
         if session.live is not None:
             session.live.show_frustums = False
             session.live._frustums.value = False
-        session.aim_camera((X-.68,Y-.34,2.37), (X,Y-.23,1.20))
-    if not session.host.script and (pending := widgets.pop("pending_mode", None)):
+        if box_style == "classic":
+            session.aim_camera((X-.68,Y-.34,2.37), (X,Y-.23,1.20))
+        else:
+            session.aim_camera((X-.76,box_origin[1]-.19,1.63), (X,box_origin[1],1.25))
+    if session.host.script:
+        return
+    if pending_box := widgets.pop("pending_box", None):
+        os.environ["TRAY_BOX"] = pending_box
+        session.host.cmd_reload()
+    elif pending := widgets.pop("pending_mode", None):
         os.environ["TRAY_MODE"] = pending
         if widgets.pop("reseed", False):
             os.environ.pop("TRAY_SEED", None)

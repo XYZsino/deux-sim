@@ -122,7 +122,7 @@ def pickup_order(positions):
         yield target
 
 
-def pack(sim, session, targets, references, box_origin, contacts):
+def pack(sim, session, targets, references, box_origin, contacts, clearance_z=None):
     with PackingMotion(sim, session) as m:
         box = np.asarray(box_origin)
         targets = list(pickup_order({name: m.data.body(name).xpos.copy() for name in targets}))
@@ -213,6 +213,12 @@ def pack(sim, session, targets, references, box_origin, contacts):
                 wrist, rotation = m.pose()
                 yield from m.wrist_move(wrist + [0., 0., .134], rotation, 1.7, check=held)
 
+            if clearance_z is not None:
+                wrist, rotation = m.pose()
+                rise = max(0., clearance_z - bottom(body))
+                yield from m.wrist_move(wrist + [0., 0., rise], rotation, 1.5, check=held)
+                if bottom(body) < clearance_z - .010:
+                    raise RuntimeError(f"{target} below transfer clearance")
             for _ in range(round(1.2*m.hz)):
                 yield
                 held()
@@ -266,13 +272,17 @@ def pack(sim, session, targets, references, box_origin, contacts):
                             clearance_to_items = min((candidate.distance(other) for other in occupied), default=.10)
                             wall_room = min(xy[0]+lo_x-(box[0]-edge[0]), box[0]+edge[0]-(xy[0]+hi_x),
                                             xy[1]+lo_y-(box[1]-edge[1]), box[1]+edge[1]-(xy[1]+hi_y))
-                            rank = (index,) if mochi else (
+                            rank = (index,) if mochi and clearance_z is None else (
                                 -min(clearance_to_items, wall_room, .045), turn.magnitude(), index)
+                            if mochi and clearance_z is not None:
+                                # Leave room for the wrist on the robot-facing side as it descends.
+                                rank = (turn.magnitude(), np.linalg.norm(xy - (box[:2]+[.055, .075])))
                             candidates.append((rank, index, xy, orientation, rotated_offset, bottom_offset))
                 for _, index, xy, orientation, rotated_offset, bottom_offset in sorted(
                         candidates, key=lambda candidate: candidate[0]):
                     for dz in ((0.,) if mochi else (.022, 0., .045)):
-                        transfer = np.r_[xy, over_z+dz]-rotated_offset
+                        height = max(over_z, clearance_z-bottom_offset) if clearance_z is not None else over_z
+                        transfer = np.r_[xy, height+dz]-rotated_offset
                         for clearance in ((0., .006) if mochi else (0., .018, .035)):
                             release = np.r_[xy, (landing_z if mochi else floor_z-bottom_offset+.008)+clearance]
                             try:
@@ -302,7 +312,12 @@ def pack(sim, session, targets, references, box_origin, contacts):
                 occupied_cells.add(cell)
             else:
                 raise RuntimeError(f"No clear box footprint for {target} after approaching")
-            if mochi:
+            if mochi and clearance_z is not None:
+                drop = wrist - [0., 0., bottom(body)-floor_z+.004]
+                yield from m.wrist_move(drop, rotation, 2., check=held, stop=lambda: supported(body))
+                if not supported(body):
+                    raise RuntimeError(f"{target} not supported before release")
+            elif mochi:
                 landing[2] = floor_z + body.xpos[2] - bottom(body) + .005
                 yield from m.wrist_move(landing-relative, rotation, 1.9, check=held,
                                         stop=lambda: supported(body) or bottom(body)-floor_z <= .007)
@@ -340,20 +355,23 @@ def pack(sim, session, targets, references, box_origin, contacts):
                 path = m.wrist_path(drop, rotation, position_tolerance=.018)
                 yield from m.wrist_move(drop, rotation, 2., check=held, path=path,
                                         stop=lambda: supported(body))
-                if not supported(body):
+                for _ in range(6 if clearance_z is not None else 1):
+                    if supported(body):
+                        break
                     wrist, rotation = m.pose()
-                    drop = wrist-[0., 0., .012]
-                    path = m.wrist_path(drop, rotation, position_tolerance=.018)
-                    yield from m.wrist_move(drop, rotation, .65, check=held, path=path,
+                    distance = np.clip(bottom(body)-floor_z+.004, .006, .018)
+                    drop = wrist-[0., 0., distance]
+                    path = m.wrist_path(drop, rotation, position_tolerance=.008)
+                    yield from m.wrist_move(drop, rotation, .55, check=held, path=path,
                                             stop=lambda: supported(body))
                 if not supported(body):
-                    raise RuntimeError(f"{target} could not be supported upright before release")
+                    raise RuntimeError(f"{target} bottom is {bottom(body)-floor_z:.4f} m above box floor")
                 yield from m.move(m.fingers[:3], open_hand[:3], .48)
             yield from m.move(m.fingers, MOCHI_OPEN if mochi else np.zeros(7), .85 if not mochi else .65)
             for _ in range(round(.35*m.hz)):
                 yield
             wrist, rotation = m.pose()
-            if mochi:
+            if mochi and clearance_z is None:
                 # Clear the box rim and leave the hand ready for the next pickup.
                 yield from m.wrist_move(wrist + [-.08, 0., .17], rotation, 1.7)
             else:
@@ -375,10 +393,10 @@ def pack(sim, session, targets, references, box_origin, contacts):
         if not all(supported(m.data.body(name)) for name in targets):
             raise RuntimeError("One or more packed items lost contact with the box floor")
         for name in targets:
-            if name.startswith("bread") and m.data.body(name).xmat[8] < .90:
+            if (name.startswith("bread") or clearance_z is not None) and m.data.body(name).xmat[8] < .90:
                 raise RuntimeError(f"{name} tipped after release")
         gaps = settled_gaps(m.model, m.data, targets)
         for first, second, gap in gaps:
             if gap < MIN_SETTLED_GAP:
                 raise RuntimeError(f"{first} and {second} settled only {gap*1000:.1f} mm apart")
-    return {"packed": list(targets), "minimum_gap_mm": round(min(g for _, _, g in gaps)*1000, 1)}
+    return {"packed": list(targets), "minimum_gap_mm": round(min(g for _, _, g in gaps)*1000, 1) if gaps else None}

@@ -44,7 +44,7 @@ UI에서는 배치와 타겟을 미리 보고 오른손 포장 시연을 실행�
 
 ## 자동 파지 수집
 
-저장 위치는 기본 시드에서 `run/pick_hold2s_seed0/`이다. 라운드당 600개, 8개 조건별 75개를 시도한다. 타겟을 든 뒤 0.4초간 안정화하고 마지막 2초(30 Hz, 60프레임) 동안 지정 손 접촉, 4.5 cm 초과 상승, 속도 1 cm/s 이하, 유지 시작점 기준 이동 5 mm 이하를 모두 검사한다. 방해 물체 접촉을 검사하고 같은 배치의 모든 시연이 통과할 때만 저장한다. 실패한 배치는 로그에 남긴다.
+저장 위치는 기본 시드에서 `run/pick_fixed_wrist_seed0/`이다. 라운드당 600개, 8개 조건별 75개를 시도한다. 타겟을 든 뒤 0.4초간 안정화하고 마지막 2초(30 Hz, 60프레임) 동안 지정 손 접촉, 4.5 cm 초과 상승, 속도 1 cm/s 이하, 유지 시작점 기준 이동 5 mm 이하를 모두 검사한다. 방해 물체 접촉을 검사하고 같은 배치의 모든 시연이 통과할 때만 저장한다. 100회 실패하면 같은 초기 배치·타겟·손으로 파지 위치와 각도를 다시 샘플링한다. 이미 성공한 궤적은 보관하며 회차별 성공 600개가 채워질 때까지 재시도한다.
 
 ```bash
 export PYTHONPATH=.:.. MUJOCO_GL=egl OPENBLAS_NUM_THREADS=1
@@ -58,3 +58,15 @@ python export_grasps.py
 ```
 
 완료된 배치와 검증된 영상은 재실행 시 건너뛴다. 전체 데이터셋 메타데이터는 모든 시연의 렌더링이 완료된 뒤 생성한다.
+
+## 오른손 빵 포장 수집
+
+`collect_bread_packing.py`는 기존 파지 데이터의 오른손 빵 타겟을 시드로 섞고, 저장된 파지 궤적의 마지막 상태에서 상자에 내려놓는 동작을 이어 수집한다. 손은 타겟 위에서 먼저 정렬하고 나서 하강한다. 방해 물체 접촉이 없고, 손을 뗀 뒤 빵 봉투가 상자 바닥에 2초간 선 경우를 `run/right_bread_packing_seed0/replays/`에 저장한다. `--pilot 12`로 무작위 후보 12개를 먼저 검증할 수 있다.
+
+`export_grasps.py --packing --workers 4`는 성공 시연을 같은 폴더의 `dataset/`에 LeRobot v2.1로 저장한다. 기존과 동일한 정면·양손목 RGB와 첫 프레임 타겟 bbox를 포함한다.
+
+앞줄·뒷줄의 중앙과 오른쪽을 각각 250개씩 수집하려면 `collect_bread_packing.py --count 1000 --rows both`를 사용한다. 원본은 `run/right_bread_packing_both_1000_shift6cm_seed0/`에 저장한다. 실시간 포장 화면은 아래 명령으로 열고, 변환할 때는 `export_grasps.py --packing-source run/right_bread_packing_both_1000_shift6cm_seed0 --workers 4`를 사용한다.
+
+```bash
+python monitor_grasps.py --run run/right_bread_packing_both_1000_shift6cm_seed0 --goal 1000 --port 8928 --camera packing --box-shift-right .06
+```

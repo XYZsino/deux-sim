@@ -4,7 +4,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from layout import X, Y, NEAR, Z, FLOOR
-from pickup import ARM, PINCH, MOCHI_HOVER, MOCHI_GRASP, MOCHI_HIGH, MOCHI_OPEN, MOCHI_PINCH, MOCHI_HOLD
+from pickup import ARM, PINCH, MOCHI_GRASP, MOCHI_OPEN, MOCHI_PINCH, MOCHI_HOLD
 
 FPS = 30
 HOLD_FRAMES = 2 * FPS
@@ -12,15 +12,17 @@ SETTLE_FRAMES = 12
 LIFT_THRESHOLD = .045
 MAX_SPEED = .010
 MAX_DRIFT = .005
+ALIGN_FRAMES = 24
+PACK_GRIP_FRAMES = 6
 
 
-def stable_hold(positions, speeds, held, start_z):
-    if len(positions) < HOLD_FRAMES:
+def stable_hold(positions, speeds, held, start_z, frames=HOLD_FRAMES):
+    if len(positions) < frames:
         return False
-    window = positions[-HOLD_FRAMES:]
-    return (np.all(held[-HOLD_FRAMES:])
+    window = positions[-frames:]
+    return (np.all(held[-frames:])
             and np.all(window[:, 2] - start_z > LIFT_THRESHOLD)
-            and np.all(speeds[-HOLD_FRAMES:] <= MAX_SPEED)
+            and np.all(speeds[-frames:] <= MAX_SPEED)
             and np.all(np.linalg.norm(window - window[0], axis=1) <= MAX_DRIFT))
 
 
@@ -41,7 +43,7 @@ def initial_state(model, home, positions):
     return data
 
 
-def trajectory(model, data, episode, adjustment):
+def trajectory(model, data, episode, adjustment, frontal=False, lateral=0.):
     left = episode["hand"] == "left"
     sign = -1 if left else 1
     mochi = episode["target_kind"] == "mochi"
@@ -56,15 +58,16 @@ def trajectory(model, data, episode, adjustment):
     target = data.body(episode["target"]).xpos.copy()
     if left:
         target[1] = 2*Y-target[1]
-    turn = Rotation.from_euler("z", adjustment[3])
+    if np.shape(adjustment) != (3,):
+        raise ValueError("Expected xyz correction only")
     jac = np.empty((6, model.nv))
 
-    def solve(seed, lift):
+    def solve(seed, lift, offset=(0., 0., 0.), pitch=0.):
         ik.qpos[coords[15:22]] = seed
         ik.qpos[coords[0]] = lift
         mj.mj_kinematics(model, ik)
-        goal = target + adjustment[:3] + turn.apply(ik.xpos[wrist]-reference)
-        orientation = turn * Rotation.from_matrix(ik.xmat[wrist].reshape(3, 3))
+        goal = target + offset + adjustment + (ik.xpos[wrist]-reference)
+        orientation = Rotation.from_euler("y", pitch, degrees=True) * Rotation.from_matrix(ik.xmat[wrist].reshape(3, 3))
         q = seed.copy()
         ik.qpos[coords[0]] = -.075
         for _ in range(40):
@@ -81,16 +84,36 @@ def trajectory(model, data, episode, adjustment):
             q = sign*np.clip(sign*(q+np.clip(step, -.12, .12)), *limits)
         return q
 
-    if mochi:
-        poses = [solve(q, -.102) for q in (MOCHI_HOVER, MOCHI_GRASP, MOCHI_HIGH)]
-        fingers = [MOCHI_OPEN, MOCHI_OPEN, MOCHI_PINCH, MOCHI_HOLD]
+    seed, reference_lift = (MOCHI_GRASP, -.102) if mochi else (ARM, -.154)
+    open_hand, pinch, hold = (MOCHI_OPEN, MOCHI_PINCH, MOCHI_HOLD) if mochi else (np.zeros(7), PINCH, PINCH)
+    # Lateral is in tray coordinates. The left-arm reference is mirrored.
+    lateral *= sign
+    grasp = solve(seed, reference_lift, (0., .18*lateral, 0.))
+    rear = episode.get("row") == "back"
+    box_pickup = episode.get("align_above", False)
+    approach_height = .19 if rear else .14
+    pitch = 8. if box_pickup else 0.
+    staging = solve(seed, reference_lift, (-.20 if rear else -.14, lateral, approach_height), pitch)
+    above = solve(seed, reference_lift, (0., lateral, approach_height))
+    lifted = solve(seed, reference_lift, (-.035, .50*lateral, .14))
+    if box_pickup:
+        above_offset = (0., .18*lateral, approach_height)
+        entry = solve(seed, reference_lift, above_offset, pitch)
+        aligned = solve(seed, reference_lift, above_offset)
     else:
-        poses = [solve(ARM, lift) for lift in (-.015, -.154, -.015)]
-        fingers = [np.zeros(7), np.zeros(7), PINCH, PINCH]
+        entry = solve(seed, reference_lift, (-.08, lateral, .025)) if frontal and not rear else above
     command = data.ctrl.copy()
     group = np.r_[arm, arm+7]
-    for duration, pose, hand in zip((54, 36, 24, 48, SETTLE_FRAMES + HOLD_FRAMES),
-                                    [*poses[:2], poses[1], poses[2], poses[2]], fingers+[fingers[-1]]):
+    phases = [(30, staging, open_hand), (24, entry, open_hand), (36, grasp, open_hand),
+              (24, grasp, pinch), (48, lifted, hold), (SETTLE_FRAMES + HOLD_FRAMES, lifted, hold)]
+    if lateral:
+        # Move the held package clear of its neighbor before the vertical lift.
+        clear = solve(seed, reference_lift, (-.045, .35*lateral, .025))
+        phases[4:5] = [(17, clear, hold), (31, lifted, hold)]
+    if box_pickup:
+        phases.insert(2, (ALIGN_FRAMES, aligned, open_hand))
+        phases[-1] = (SETTLE_FRAMES + PACK_GRIP_FRAMES, lifted, hold)
+    for duration, pose, hand in phases:
         start = command[group].copy()
         end = sign*np.r_[pose, hand]
         for t in np.linspace(0, 1, duration+1)[1:]:
@@ -98,7 +121,15 @@ def trajectory(model, data, episode, adjustment):
             yield command.copy()
 
 
-def attempt(model, home, episode, adjustment):
+def box_pickup_collision_mask(model, target):
+    box = np.array([model.geom(i).name.startswith("bakery_box_") for i in range(model.ngeom)])
+    hand_or_bag = np.array([name.startswith("deux_") or name == target
+                           for name in (model.body(b).name for b in model.geom_bodyid)])
+    mask = box[:, None] & hand_or_bag[None, :]
+    return mask | mask.T
+
+
+def attempt(model, home, episode, adjustment, observe=None, lateral=0.):
     positions = episode["positions"]
     data = initial_state(model, home, positions)
     target = episode["target"]
@@ -113,8 +144,46 @@ def attempt(model, home, episode, adjustment):
     forbidden = forbidden | forbidden.T
     other_bodies = [model.body(name).id for name in others]
     initial_z = data.xpos[other_bodies, 2].copy()
+    box_contacts = box_pickup_collision_mask(model, target) if episode.get("align_above") else None
+    # Screen opening, approach and jaw closure before sending any controls.
+    probe = mj.MjData(model)
+    coords = model.jnt_qposadr[model.actuator_trnid[:, 0]]
+    alignment = ALIGN_FRAMES if episode.get("align_above") else 0
+    for frontal in ((False,) if alignment else (False, True)):
+        commands = list(trajectory(model, data, episode, adjustment, frontal, lateral))
+        probe.qpos[:] = data.qpos
+        for command in commands[:114+alignment:3]:
+            probe.qpos[coords] = command
+            mj.mj_forward(model, probe)
+            pairs = probe.contact.geom
+            active = probe.contact.dist <= 0
+            if box_contacts is not None and np.any(box_contacts[pairs[:, 0], pairs[:, 1]] & active):
+                return "blocked box approach"
+            hits = np.flatnonzero(forbidden[pairs[:, 0], pairs[:, 1]] & active)
+            if hits.size:
+                obstacle = next(names[g] for g in pairs[hits[0]] if names[g] in others)
+                break
+        else:
+            break
+    else:
+        return f"blocked approach:{obstacle}"
+    side_joints = slice(1, 8) if side == "left" else slice(15, 22)
+    seed = MOCHI_GRASP if episode["target_kind"] == "mochi" else ARM
+    probe.qpos[:] = data.qpos
+    probe.qpos[coords[side_joints]] = -seed if side == "left" else seed
+    mj.mj_kinematics(model, probe)
+    wrist = model.body(f"deux_{side}_arm_hand").id
+    reference_orientation = Rotation.from_matrix(probe.xmat[wrist].reshape(3, 3))
+    max_angle = 0.
     rows = []
-    for action in trajectory(model, data, episode, adjustment):
+    for action in commands:
+        if observe is not None and len(rows) % 4 == 0:
+            observe(data.qpos, len(rows))
+        if len(rows) >= 54+alignment:
+            actual = Rotation.from_matrix(data.xmat[wrist].reshape(3, 3))
+            max_angle = max(max_angle, np.rad2deg((reference_orientation.inv()*actual).magnitude()))
+            if max_angle > 10.:
+                return "wrist orientation outside 10 degrees"
         touching = False
         for contact in data.contact:
             if contact.dist > 0:
@@ -129,13 +198,23 @@ def attempt(model, home, episode, adjustment):
         for _ in range(16):
             mj.mj_step(model, data)
             pairs = data.contact.geom
-            if np.any(forbidden[pairs[:, 0], pairs[:, 1]] & (data.contact.dist <= 0)):
-                return "distractor contact"
+            active = data.contact.dist <= 0
+            if box_contacts is not None and np.any(box_contacts[pairs[:, 0], pairs[:, 1]] & active):
+                return "box contact before transfer"
+            hits = np.flatnonzero(forbidden[pairs[:, 0], pairs[:, 1]] & active)
+            if hits.size:
+                obstacle = next(names[g] for g in pairs[hits[0]] if names[g] in others)
+                return f"distractor contact:{obstacle}"
         if np.any(data.xpos[other_bodies, 2] - initial_z >= .045):
             return "distractor lifted"
         mj.mj_forward(model, data)
     qpos, qvel, actions, xyz, speed, held = map(np.array, zip(*rows))
     lift = xyz[:, 2]-start
-    if not stable_hold(xyz, speed, held, start):
-        return f"lift {lift.max():.3f} touch {held.sum()}"
-    return dict(qpos=qpos, qvel=qvel, action=actions, lift=lift, held=held, target_xyz=xyz, speed=speed)
+    hold_frames = PACK_GRIP_FRAMES if alignment else HOLD_FRAMES
+    if not stable_hold(xyz, speed, held, start, hold_frames):
+        window = xyz[-hold_frames:]
+        drift = np.linalg.norm(window - window[0], axis=1).max()
+        return (f"hold check: max lift {lift.max()*100:.1f} cm, "
+                f"contact {held[-hold_frames:].sum()}/{hold_frames} frames, "
+                f"speed {speed[-hold_frames:].max()*1000:.1f} mm/s, drift {drift*1000:.1f} mm")
+    return dict(qpos=qpos, qvel=qvel, action=actions, lift=lift, held=held, target_xyz=xyz, speed=speed, max_wrist_angle_deg=max_angle)

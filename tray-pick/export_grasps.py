@@ -1,5 +1,8 @@
 """Render accepted tray pickups and assemble a LeRobot v2.1 dataset."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
+import multiprocessing
 from contextlib import ExitStack
 import json
 from pathlib import Path
@@ -17,7 +20,7 @@ from collect_grasps import ROOT, build_sim
 from collection_views import PROMPT, collection_views
 
 
-def render_episode(sim, folder, episode, index, task_index, raw):
+def render_episode(sim, folder, episode, index, task_index, raw, start_frame=0):
     solver = sim.pipeline.solver
     model = solver.mj_model
     data, fk = mj.MjData(model), mj.MjData(model)
@@ -45,7 +48,7 @@ def render_episode(sim, folder, episode, index, task_index, raw):
             fk.qpos[coords] = action
             mj.mj_kinematics(model, fk)
             row = dict(action=action, timestamp=t/FPS, frame_index=t, episode_index=index,
-                       index=index*len(actions)+t, task_index=task_index)
+                       index=start_frame+t, task_index=task_index)
             row["observation.state"] = q[coords]
             for side in ("left", "right"):
                 for group, source in (("action", fk), ("observation", data)):
@@ -66,7 +69,7 @@ def render_episode(sim, folder, episode, index, task_index, raw):
                 sums[3] += np.square(sample).mean(axis=0)
         meta = dict(episode_index=index, tasks=[episode["instruction"]], length=len(rows),
                     side=episode["hand"], target=episode["target"], layout_id=episode["layout_id"],
-                    episode_id=episode["episode_id"], lift_m=float(replay["lift"][-1]),
+                    episode_id=episode["episode_id"], lift_m=float(replay["lift"].ravel()[-1]),
                     bbox_xyxy_inclusive=box, success=True)
     export(folder, rows, names, meta, stats)
     path = folder/DATA.format(episode_chunk=0, episode_index=0)
@@ -123,50 +126,80 @@ def assemble(root, plan, tasks):
     (meta/"info.json").write_text(json.dumps(info))
 
 
+@lru_cache(maxsize=1)
+def render_sim(box_shift_right):
+    return build_sim(box_shift_right)
+
+
+def export_episode(job):
+    root, episode, i, task_index, raw, start_frame = job
+    marker = root/"meta"/f"{i}.json"
+    if marker.exists():
+        return
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp)
+        render_episode(render_sim(episode.get("box_shift_right", 0.)), stage, episode, i, task_index, raw, start_frame)
+        def read(name):
+            return json.loads((stage/"meta"/name).read_text())
+        record = dict(info=read("info.json"), episode=read("episodes.jsonl"), stats=read("episodes_stats.jsonl"))
+        record["stats"]["episode_index"] = i
+        for key in (*CAMERAS, PROMPT, None):
+            pattern = VIDEO if key else DATA
+            fields = {"video_key": "observation.images."+str(key)}
+            dest = root/pattern.format(episode_chunk=i//1000, episode_index=i, **fields)
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            (stage/pattern.format(episode_chunk=0, episode_index=0, **fields)).replace(dest)
+        (stage/"done").write_text(json.dumps(record))
+        (stage/"done").replace(marker)
+        print("verified", i+1, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument("--packing", action="store_true", help="Export accepted bread boxing episodes")
+    parser.add_argument("--packing-source", type=Path, help="Packing collection folder to export")
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    source = ROOT/f"run/pick_hold2s_seed{args.seed}"
-    plan = json.loads((source/"plan.json").read_text())
-    if args.pilot:
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    packing = args.packing or args.packing_source is not None
+    if packing:
+        from collect_bread_packing import DESTINATION
+        source = args.packing_source or DESTINATION
+        plan_file = "pilot_plan.json" if args.pilot else "plan.json"
+    else:
+        source = ROOT/f"run/pick_fixed_wrist_seed{args.seed}"
+        plan_file = "plan.json"
+    plan = json.loads((source/plan_file).read_text())
+    if args.pilot and not packing:
         plan = plan[:8]
+    if not plan:
+        raise SystemExit("No accepted episodes to export")
     root = source/("pilot" if args.pilot else "dataset")
     (root/"meta").mkdir(exist_ok=True, parents=True)
-    tasks = sorted({e["instruction"] for e in plan})
-    sim = build_sim()
-    missing = []
-    try:
-        for i, episode in enumerate(plan):
-            marker = root/"meta"/f"{i}.json"
-            if marker.exists():
-                continue
-            folder = source/"replays"/str(episode["layout_id"])
-            if not (folder/"complete.json").exists():
-                missing.append(i+1)
-                continue
-            raw = folder/f'{episode["episode_id"]}.npz'
-            with tempfile.TemporaryDirectory(dir=root) as tmp:
-                stage = Path(tmp)
-                render_episode(sim, stage, episode, i, tasks.index(episode["instruction"]), raw)
-                def read(name):
-                    return json.loads((stage/"meta"/name).read_text())
-                record = dict(info=read("info.json"), episode=read("episodes.jsonl"), stats=read("episodes_stats.jsonl"))
-                record["stats"]["episode_index"] = i
-                for key in (*CAMERAS, PROMPT, None):
-                    pattern = VIDEO if key else DATA
-                    fields = {"video_key": "observation.images."+str(key)}
-                    dest = root/pattern.format(episode_chunk=i//1000, episode_index=i, **fields)
-                    dest.parent.mkdir(exist_ok=True, parents=True)
-                    (stage/pattern.format(episode_chunk=0, episode_index=0, **fields)).replace(dest)
-                (stage/"done").write_text(json.dumps(record))
-                (stage/"done").replace(marker)
-                print("verified", i+1, flush=True)
-    finally:
-        sim.close()
-    if missing:
-        raise SystemExit(f"{len(missing)} episodes pending")
+    # Preserve task indices assigned before the object names changed.
+    tasks = list(dict.fromkeys(e["instruction"] for e in sorted(
+        plan, key=lambda e: (e["target_kind"] != "mochi", e["hand"])
+    )))
+    jobs = []
+    start_frame = 0
+    for i, episode in enumerate(plan):
+        folder = source/"replays"/str(episode["layout_id"])
+        raw = folder/f'{episode["episode_id"]}.npz'
+        if not raw.is_file() or (not packing and not (folder/"complete.json").exists()):
+            raise SystemExit(f"Missing accepted trajectory for episode {episode['episode_id']}")
+        jobs.append((root, episode, i, tasks.index(episode["instruction"]), raw, start_frame))
+        with np.load(raw) as trajectory:
+            start_frame += len(trajectory["action"])
+    if args.workers == 1:
+        for job in jobs:
+            export_episode(job)
+    else:
+        with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            for _ in pool.map(export_episode, jobs):
+                pass
     assemble(root, plan, tasks)
 
 

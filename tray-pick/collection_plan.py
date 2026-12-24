@@ -7,7 +7,7 @@ import random
 from layout import FLOOR, X, Y, Z
 
 KINDS = ("bread", "mochi")
-OBJECT_TEXT = {"bread": "salt bread", "mochi": "mochi"}
+OBJECT_TEXT = {"bread": "bread bag", "mochi": "rice cake"}
 COLUMNS = ("left", "center", "right")
 HANDS = (("left",), ("left", "right"), ("right",))
 PER_CONDITION = 225

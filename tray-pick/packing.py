@@ -1,4 +1,5 @@
 """Fixed-base, right-hand pick and place for variable tray loads."""
+from contextlib import nullcontext
 from itertools import combinations
 
 import mujoco
@@ -43,6 +44,9 @@ def settled_gaps(model, data, targets):
 class PackingMotion(Motion):
     def __init__(self, sim, session):
         super().__init__(sim, session, "right")
+        self.configure_ik()
+
+    def configure_ik(self):
         joints = self.joint_ids[self.arm]
         self.coords = self.model.jnt_qposadr[joints]
         self.bounds = self.model.jnt_range[joints].T
@@ -122,8 +126,10 @@ def pickup_order(positions):
         yield target
 
 
-def pack(sim, session, targets, references, box_origin, contacts, clearance_z=None):
-    with PackingMotion(sim, session) as m:
+def pack(sim, session, targets, references, box_origin, contacts, clearance_z=None,
+         *, held_motion=None):
+    motion = PackingMotion(sim, session) if held_motion is None else nullcontext(held_motion)
+    with motion as m:
         box = np.asarray(box_origin)
         targets = list(pickup_order({name: m.data.body(name).xpos.copy() for name in targets}))
         # Positive Y is the tray-side column; positive X is the back of the box.
@@ -151,14 +157,10 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
             body = m.data.body(target)
             if supported(body):
                 continue
-            if contacts(sim) != {"left": [], "right": []}:
+            if held_motion is None and contacts(sim) != {"left": [], "right": []}:
                 raise RuntimeError("Clear the hands or reset before packing")
             mochi = target.startswith("mochi")
             start = body.xpos.copy()
-            reference = np.asarray(references["mochi" if mochi else "bread"])
-            offset = start-reference
-            offset[2] = 0.
-
             missed = 0
             last_held = None
 
@@ -176,47 +178,68 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                         or np.linalg.norm(local-last_held) > .015):
                     raise RuntimeError(f"Right-hand contact with {target} was lost: {touching}")
 
-            if mochi:
-                def mochi_waypoint(arm, turn):
-                    point, orientation = m.pose(arm, -.102)
-                    return m.solve(reference + offset + turn.apply(point-reference), turn*orientation, arm)
+            if held_motion is None:
+                reference = np.asarray(references["mochi" if mochi else "bread"])
+                offset = start-reference
+                offset[2] = 0.
 
-                for angle in (0, -16, 16, -32, 32):
-                    turn = Rotation.from_euler("z", angle, degrees=True)
-                    try:
-                        hover, grasp, lift = [
-                            mochi_waypoint(arm, turn) for arm in (MOCHI_HOVER, MOCHI_GRASP, MOCHI_HIGH)
-                        ]
-                    except RuntimeError:
-                        continue
-                    break
+                if mochi:
+                    def mochi_waypoint(arm, turn):
+                        point, orientation = m.pose(arm, -.102)
+                        return m.solve(reference + offset + turn.apply(point-reference), turn*orientation, arm)
+
+                    for angle in (0, -16, 16, -32, 32):
+                        turn = Rotation.from_euler("z", angle, degrees=True)
+                        try:
+                            hover, grasp, lift = [
+                                mochi_waypoint(arm, turn) for arm in (MOCHI_HOVER, MOCHI_GRASP, MOCHI_HIGH)
+                            ]
+                        except RuntimeError:
+                            continue
+                        break
+                    else:
+                        raise RuntimeError(f"No reachable right-hand approach to {target} at {start.round(3)}")
+                    group = np.r_[m.arm, m.fingers]
+                    yield from m.move(group, np.r_[hover, MOCHI_OPEN], 2.,
+                                      bend=np.r_[MOCHI_REACH_CONTROL, MOCHI_OPEN])
+                    yield from m.move(group, np.r_[grasp, MOCHI_PINCH], 1.22,
+                                      windows=np.repeat([[0., .50], [.64, 1.]], 7, axis=1))
+                    yield from m.move(group, np.r_[lift, MOCHI_HOLD], 1.7, check=held)
                 else:
-                    raise RuntimeError(f"No reachable right-hand approach to {target} at {start.round(3)}")
-                group = np.r_[m.arm, m.fingers]
-                yield from m.move(group, np.r_[hover, MOCHI_OPEN], 2.,
-                                  bend=np.r_[MOCHI_REACH_CONTROL, MOCHI_OPEN])
-                yield from m.move(group, np.r_[grasp, MOCHI_PINCH], 1.22,
-                                  windows=np.repeat([[0., .50], [.64, 1.]], 7, axis=1))
-                yield from m.move(group, np.r_[lift, MOCHI_HOLD], 1.7, check=held)
+                    approach = m.translated(ARM, -.015, offset)
+                    yield from m.move(m.arm, approach, 1.6)
+                    offset[:2] = body.xpos[:2] - reference[:2]
+                    grasp = m.translated(ARM, -.154, offset)
+                    yield from m.move(m.arm, grasp, 1.8)
+                    for _ in range(round(.5*m.hz)):
+                        yield
+                    yield from m.move(m.fingers, PINCH, .80)
+                    for _ in range(round(.35*m.hz)):
+                        yield
+                    held()
+                    wrist, rotation = m.pose()
+                    yield from m.wrist_move(wrist + [0., 0., .134], rotation, 1.7, check=held)
             else:
-                approach = m.translated(ARM, -.015, offset)
-                yield from m.move(m.arm, approach, 1.6)
-                offset[:2] = body.xpos[:2] - reference[:2]
-                grasp = m.translated(ARM, -.154, offset)
-                yield from m.move(m.arm, grasp, 1.8)
-                for _ in range(round(.5*m.hz)):
-                    yield
-                yield from m.move(m.fingers, PINCH, .80)
-                for _ in range(round(.35*m.hz)):
-                    yield
                 held()
-                wrist, rotation = m.pose()
-                yield from m.wrist_move(wrist + [0., 0., .134], rotation, 1.7, check=held)
+                start[2] = box[2]
 
             if clearance_z is not None:
+                if held_motion is not None:
+                    m.stage = "상자 위 높이까지 인양"
                 wrist, rotation = m.pose()
                 rise = max(0., clearance_z - bottom(body))
-                yield from m.wrist_move(wrist + [0., 0., rise], rotation, 1.5, check=held)
+                if held_motion is None:
+                    yield from m.wrist_move(wrist + [0., 0., rise], rotation, 1.5, check=held)
+                elif rise:
+                    for dx in (0., .025, .045, -.025):
+                        goal = wrist + [dx, 0., rise]
+                        try:
+                            path = m.wrist_path(goal, rotation)
+                            break
+                        except RuntimeError:
+                            if dx == -.025:
+                                raise
+                    yield from m.wrist_move(goal, rotation, 1.5, check=held, path=path)
                 if bottom(body) < clearance_z - .010:
                     raise RuntimeError(f"{target} below transfer clearance")
             for _ in range(round(1.2*m.hz)):
@@ -296,7 +319,13 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
 
             for _ in range(len(cells)):
                 cell, transfer, orientation, path, landing = choose_placement()
-                yield from m.wrist_move(transfer, orientation, 2.2 if mochi else 3.5, check=held, path=path)
+                if held_motion is not None:
+                    m.stage = "상자 위로 이동"
+                def transfer_clear():
+                    held()
+                    if held_motion is not None and bottom(body) < clearance_z-.010:
+                        raise RuntimeError("Bag dipped below transfer clearance")
+                yield from m.wrist_move(transfer, orientation, 2.2 if mochi else 3.5, check=transfer_clear, path=path)
                 wrist, rotation = m.pose()
                 relative = body.xpos-wrist
                 # Contact during transport can move either the grasp or neighboring items.
@@ -312,6 +341,8 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                 occupied_cells.add(cell)
             else:
                 raise RuntimeError(f"No clear box footprint for {target} after approaching")
+            if held_motion is not None:
+                m.stage = "상자 바닥까지 하강"
             if mochi and clearance_z is not None:
                 drop = wrist - [0., 0., bottom(body)-floor_z+.004]
                 yield from m.wrist_move(drop, rotation, 2., check=held, stop=lambda: supported(body))
@@ -366,11 +397,15 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                                             stop=lambda: supported(body))
                 if not supported(body):
                     raise RuntimeError(f"{target} bottom is {bottom(body)-floor_z:.4f} m above box floor")
+                if held_motion is not None:
+                    m.stage = "바닥에 놓고 손 열기"
                 yield from m.move(m.fingers[:3], open_hand[:3], .48)
             yield from m.move(m.fingers, MOCHI_OPEN if mochi else np.zeros(7), .85 if not mochi else .65)
             for _ in range(round(.35*m.hz)):
                 yield
             wrist, rotation = m.pose()
+            if held_motion is not None:
+                m.stage = "놓은 뒤 수직으로 손 빼기"
             if mochi and clearance_z is None:
                 # Clear the box rim and leave the hand ready for the next pickup.
                 yield from m.wrist_move(wrist + [-.08, 0., .17], rotation, 1.7)
@@ -387,7 +422,9 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                 raise RuntimeError(f"{target} did not settle inside the box at {body.xpos.round(3)}")
             occupied_cells.add(cell)
 
-        yield from m.move(m.arm, home, 1.7)
+        # Each recorded episode ends after release and resets before the next pickup.
+        if held_motion is None:
+            yield from m.move(m.arm, home, 1.7)
         for _ in range(round(.4*m.hz)):
             yield
         if not all(supported(m.data.body(name)) for name in targets):

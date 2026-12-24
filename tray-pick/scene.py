@@ -41,7 +41,7 @@ scene = rss.Scene(cell="void", name="DEUX tray pickup",
                   physics=physics)
 from robosimstudio.robots import get_embodiment, get_gripper, register_gripper
 robot = get_embodiment(register_deux(source_drives=True))
-from layout import X, Y, Z, WIDTH, DEPTH, RIM, FLOOR, NEAR, arrange
+from layout import X, Y, Z, WIDTH, DEPTH, RIM, FLOOR, NEAR, arrange, packing_box_origin
 from xml.etree import ElementTree as ET
 import newton
 
@@ -153,7 +153,7 @@ for name, x, y, z, hx, hy, hz in [
 ]:
     scene.add(rss.slab(name="tray_"+name, at=(X+x,Y+y,Z+z), half=(hx,hy,hz), color=(.50,.33,.18)))
 
-box_origin = (X, Y-(WIDTH+BOX_WIDTH)/2-.022, Z)
+box_origin = packing_box_origin(BOX_WIDTH, float(os.getenv("TRAY_BOX_SHIFT_RIGHT", "0")))
 if box_style == "classic":
     add_bakery_box(scene, box_origin)
 elif box_style in ("handle", "handle-closed"):
@@ -239,7 +239,7 @@ def refresh_collection_panel(session):
                                             f'현재 타겟 {describe(episode)}\n\n'
                                             + ("시연을 실행하면 지정한 물체 한 개를 상자에 담습니다."
                                                if routines else "이 왼손 조건은 배치와 bbox를 확인할 수 있습니다.")
-                                            + " 학습 데이터 수집은 아직 연결되지 않았습니다.")
+                                            + " [실시간 수집 카메라와 진행률](http://localhost:8927/)")
             field = session.server.gui.add_number("에피소드 번호", initial_value=episode_id,
                                                   min=1, max=len(episodes), step=1)
             widgets["episode"] = field

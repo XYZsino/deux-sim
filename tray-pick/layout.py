@@ -6,6 +6,10 @@ NEAR = -.058
 ITEM_WIDTH = {"bread": .129, "mochi": .079}
 
 
+def packing_box_origin(box_width, right_shift=0.):
+    return X, Y-(WIDTH+box_width)/2-.022-right_shift, Z
+
+
 def arrange(seed=None, *, packing=False):
     rng = random.Random(seed)
     bread = [f"bread_{i}" for i in range(1, 5)]

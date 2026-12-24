@@ -6,7 +6,7 @@ import numpy as np
 
 from auto_grasp import HOLD_FRAMES, FPS, stable_hold
 
-root = Path(__file__).parent/"run/pick_hold2s_seed0"
+root = Path(__file__).parent/"run/pick_fixed_wrist_seed0"
 assert HOLD_FRAMES == FPS*2
 positions = np.tile([0., 0., .10], (HOLD_FRAMES, 1))
 speed = np.zeros(HOLD_FRAMES)

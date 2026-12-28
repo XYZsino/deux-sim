@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import zmq
 
-from collect_episode import CAMERAS, ROOT, bbox_image, ee, open_layout, policy_cameras
+from collect_episode import CAMERAS, ROOT, bbox_image, ee, live_policy_cameras, open_layout
 from motion_primitives import solve_wrist_ik
 
 
@@ -54,20 +54,36 @@ def rotation_matrix(values):
     return np.stack([x, y, np.cross(x, y)])
 
 
-def wrist_pose(data):
-    pose = ee(data, "right")
+SIDES = ("left", "right")
+OFFSET = {"left": 4, "right": 18}  # first arm joint in the 40-joint DEUX order; the 7 fingers follow
+
+
+def wrist_pose(data, side="right"):
+    pose = ee(data, side)
     return np.r_[pose[:3], Rotation.from_quat(pose[3:]).as_matrix()[:2].ravel()]
 
 
-def predict(socket, obs):
-    return action_chunk(request(socket, "get_action", observation=obs))
+def model_sides(config):
+    """Arms the served checkpoint observes and drives, read from its modality config."""
+    keys = config["state"]["as_json"]["modality_keys"]
+    return SIDES if "left_eef" in keys else ("right",)
 
 
-def action_chunk(reply):
+def nearest_side(data, target):
+    return min(SIDES, key=lambda s: np.linalg.norm(data.body(f"deux_{s}_arm_hand").xpos - data.body(target).xpos))
+
+
+def predict(socket, obs, sides=("right",)):
+    return action_chunk(request(socket, "get_action", observation=obs), sides)
+
+
+def action_chunk(reply, sides=("right",)):
+    """Per step, the sides' poses and fingers side by side: (T, 9 * len(sides)) and (T, 7 * len(sides))."""
     action, _ = reply
-    poses, fingers = action["right_eef"], action["right_hand"]
+    poses = np.concatenate([action[s + "_eef"] for s in sides], axis=-1)
+    fingers = np.concatenate([action[s + "_hand"] for s in sides], axis=-1)
     if (poses.ndim != 3 or poses.shape[0] != 1 or poses.shape[1] < 1
-            or poses.shape[2] != 9 or fingers.shape != (1, poses.shape[1], 7)
+            or poses.shape[2] != 9 * len(sides) or fingers.shape != (1, poses.shape[1], 7 * len(sides))
             or not np.isfinite(poses).all() or not np.isfinite(fingers).all()):
         raise ValueError("Invalid DEUX action chunk")
     return poses[0], fingers[0]
@@ -116,20 +132,35 @@ def play_chunks(steps, horizon, prefetch, submit, measure, execute):
     return queries, events
 
 
-def policy_io(sim, coords, dofs, cameras, rigs, ids):
+def selected_target(session):
+    """(body, prompt image) that select_object left for this pickup. One use: the image shows the pickup's
+    first moment, so a retry must select again."""
+    selected = getattr(session, "selected_object", None) or {}
+    prompt = selected.pop("prompt", None)
+    if prompt is None:
+        raise ValueError("No target image: run select_object right before pick_vla, or name a target")
+    if not selected["body"].startswith("cola"):
+        raise ValueError(f"This checkpoint picks only cola cans, but {selected['body']} is selected")
+    return selected["body"], prompt
+
+
+def policy_io(sim, coords, dofs, cameras, rigs, ids, side="right", sides=("right",), prompt=None):
+    """`sides` are the arms the checkpoint observes and drives; `side` is the hand named in the prompt.
+
+    A right-only checkpoint gets the original prompt. A two-arm checkpoint gets the hand-specific prompt
+    of its evaluation runs (run/cola_bimanual1200/eval). `prompt` is the head image with the target boxed;
+    without it the first observation draws one from `ids`."""
     solver = sim.pipeline.solver
     model, data = solver.mj_model, solver.mj_data
     joints = model.actuator_trnid[:, 0]
-    wrist_id = model.body("deux_right_arm_hand").id
-    limits = model.jnt_range[joints[25:32]]
     ctrl = sim.pipeline.control.joint_target_q
     values = ctrl.numpy().copy()
     values[dofs] = data.qpos[coords]
-    prompt = None
+    text = "Pick up the coke can." if sides == ("right",) else f"Pick up the coke can with {side} hand."
 
     def measure():
         mujoco.mj_kinematics(model, data)
-        return wrist_pose(data)
+        return np.concatenate([wrist_pose(data, s) for s in sides])
 
     def observe():
         nonlocal prompt
@@ -142,19 +173,24 @@ def policy_io(sim, coords, dofs, cameras, rigs, ids):
                 raise ValueError("Target invisible at episode start")
         rgb["zed2i_left_bbox_prompt"] = prompt
         q = data.qpos[coords]
-        state = dict(right_arm=q[18:25], right_hand=q[25:32], right_eef=pose)
+        state = {}
+        for s, pose_s in zip(sides, pose.reshape(len(sides), 9)):
+            o = OFFSET[s]
+            state.update({s + "_arm": q[o:o + 7], s + "_hand": q[o + 7:o + 14], s + "_eef": pose_s})
         obs = dict(video={k: v[None, None].copy() for k, v in rgb.items()},
                    state={k: v.astype("float32")[None, None] for k, v in state.items()},
-                   language={"annotation.human.task_description": [["Pick up the coke can."]]})
+                   language={"annotation.human.task_description": [[text]]})
         return obs
 
     def execute(goal, fingers):
         base = data.body("deux_base_link")
         basis = base.xmat.reshape(3, 3)
-        arm = solve_wrist_ik(model, data, joints[18:25], wrist_id, base.xpos + basis @ goal[:3],
-                             basis @ rotation_matrix(goal[3:]), closest=True)
-        values[dofs[18:25]] = arm
-        values[dofs[25:32]] = np.clip(fingers, *limits.T)
+        for s, goal_s, fingers_s in zip(sides, goal.reshape(-1, 9), fingers.reshape(-1, 7)):
+            o = OFFSET[s]
+            arm = solve_wrist_ik(model, data, joints[o:o + 7], model.body(f"deux_{s}_arm_hand").id,
+                                 base.xpos + basis @ goal_s[:3], basis @ rotation_matrix(goal_s[3:]), closest=True)
+            values[dofs[o:o + 7]] = arm
+            values[dofs[o + 7:o + 14]] = np.clip(fingers_s, *model.jnt_range[joints[o + 7:o + 14]].T)
         ctrl.assign(values)
 
     return measure, observe, execute
@@ -196,15 +232,27 @@ def refill_threshold(horizon, steps):
     return steps
 
 
-def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
-    """Execute the right-hand cola policy on the existing physics thread."""
+def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None, side=None):
+    """Execute the cola policy on the existing physics thread.
+
+    The served checkpoint decides the observation: right-arm only, or both arms with a hand-specific
+    prompt. `side` is the hand that must lift the can; by default the hand nearer to it.
+    Without `target` the policy gets the item and the boxed image that select_object left on the session."""
     from handoff import ToolStopped
     from motion_primitives import Motion
 
     sim = live.sim
     contacts = live.ns["hand_contacts"]
+    target, prompt = (target, None) if target else selected_target(live.session)
     with ExitStack() as stack:
-        motion = stack.enter_context(Motion(sim, live.session, "right"))
+        socket = zmq.Context.instance().socket(zmq.REQ)
+        stack.callback(socket.close, linger=0)
+        socket.connect(f"tcp://127.0.0.1:{port}")
+        sides = model_sides((yield from live_request(live, socket, stopping, "get_modality_config")))
+        side = side or (nearest_side(sim.pipeline.solver.mj_data, target) if len(sides) == 2 else "right")
+        if side not in sides:
+            raise ValueError(f"The served GR00T checkpoint drives only the {' and '.join(sides)} arm")
+        motion = stack.enter_context(Motion(sim, live.session, side))
         if any(contacts(sim).values()):
             raise ValueError("Release held objects before GR00T pickup")
         model = motion.model
@@ -213,15 +261,13 @@ def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
         slots = [sim.model.joint_label.index("deux/" + name) for name in names]
         dofs = sim.model.joint_qd_start.numpy()[slots]
         coords = model.jnt_qposadr[motion.joint_ids]
-        if (len(names) != 40 or not np.array_equal(dofs[18:25], motion.arm)
-                or not np.array_equal(dofs[25:32], motion.fingers)):
-            raise ValueError("Unexpected DEUX right-arm or finger joint order")
-        socket = zmq.Context.instance().socket(zmq.REQ)
-        stack.callback(socket.close, linger=0)
-        socket.connect(f"tcp://127.0.0.1:{port}")
+        o = OFFSET[side]
+        if (len(names) != 40 or not np.array_equal(dofs[o:o + 7], motion.arm)
+                or not np.array_equal(dofs[o + 7:o + 14], motion.fingers)):
+            raise ValueError(f"Unexpected DEUX {side}-arm or finger joint order")
         yield from live_request(live, socket, stopping, "reset")
-        cameras, rigs, ids = policy_cameras(sim, target, stack)
-        _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
+        cameras, rigs, ids = live_policy_cameras(sim, target)
+        _, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids, side, sides, prompt)
         frame = 0
         pending = None
 
@@ -235,7 +281,7 @@ def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
                     pending = start_request()
                 reply = yield from pending
                 pending = None
-                poses, fingers = action_chunk(reply)
+                poses, fingers = action_chunk(reply, sides)
                 if frame == 0:
                     horizon, threshold = chunk_settings(len(poses), horizon, refill_steps)
                 offset = frame - observed
@@ -263,10 +309,10 @@ def live_pick(live, target, steps, horizon, port, stopping, refill_steps=None):
             if pending is not None:
                 pending.close()
         lift = float(motion.data.body(target).xpos[2] - start_z)
-        if lift <= .045 or target not in contacts(sim)["right"]:
-            raise RuntimeError(f"GR00T pickup failed for {target}: lift={lift:.3f} m")
+        if lift <= .045 or target not in contacts(sim)[side]:
+            raise RuntimeError(f"GR00T {side}-hand pickup failed for {target}: lift={lift:.3f} m")
         motion.panel.grip_request = 1.
-        return dict(target=target, lift_m=lift, target_contact=True)
+        return dict(target=target, side=side, lift_m=lift, target_contact=True)
 
 
 def rollout(layout, port, steps, horizon, stack, prefetch=None):
@@ -284,18 +330,20 @@ def rollout(layout, port, steps, horizon, stack, prefetch=None):
 
     socket = worker.submit(connect).result()
     stack.callback(lambda: worker.submit(socket.close, linger=0).result())
+    sides = model_sides(worker.submit(request, socket, "get_modality_config").result())
     worker.submit(request, socket, "reset").result()
     sim, meta, _, coords, dofs, cameras, rigs, ids = open_layout(ROOT / "layouts" / layout, stack)
-    if meta["side"] != "right" or not meta["target"].startswith("cola"):
-        raise ValueError("This checkpoint requires a right-hand cola layout")
+    side = meta["side"]
+    if side not in sides or not meta["target"].startswith("cola"):
+        raise ValueError(f"This checkpoint requires a {' or '.join(sides)}-hand cola layout")
     solver = sim.pipeline.solver
     model, data = solver.mj_model, solver.mj_data
     target = meta["target"]
     start_z = data.body(target).xpos[2]
-    measure, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids)
+    measure, observe, apply = policy_io(sim, coords, dofs, cameras, rigs, ids, side, sides)
 
     def submit():
-        return worker.submit(predict, socket, observe())
+        return worker.submit(predict, socket, observe(), sides)
 
     def execute(goal, fingers):
         apply(goal, fingers)
@@ -303,8 +351,8 @@ def rollout(layout, port, steps, horizon, stack, prefetch=None):
 
     queries, boundaries = play_chunks(steps, horizon, prefetch, submit, measure, execute)
     lift = float(data.body(target).xpos[2] - start_z)
-    contact = target in hand_contacts(sim)["right"]
-    return dict(layout=layout, steps=steps, queries=queries, chunk_boundaries=boundaries, lift_m=lift,
+    contact = target in hand_contacts(sim)[side]
+    return dict(layout=layout, side=side, steps=steps, queries=queries, chunk_boundaries=boundaries, lift_m=lift,
                 target_contact=contact, success=bool(lift > .045 and contact))
 
 

@@ -74,6 +74,28 @@ def policy_cameras(sim, target, stack):
     return cameras, rigs, ids
 
 
+_live = {}  # sim and its policy cameras, kept until the scene is rebuilt
+
+
+def live_policy_cameras(sim, target):
+    """policy_cameras for the live sim. Making the three renderers blocks the sim loop for ~10 s and the
+    Behavior Manager faults on >1 s of stale feedback. select_object makes them, pick_vla reuses them."""
+    ids = [i for i, name in sim.scene.handles.segmentation_names().items() if name == target]
+    if not ids:
+        raise ValueError(f"No segmentation label for {target}")
+    if _live.get("sim") is not sim:
+        if _live:
+            try:
+                _live.pop("stack").close()
+            except Exception:  # the old sim may already be torn down
+                pass
+            _live.clear()
+        with ExitStack() as stack:
+            cameras, rigs, _ = policy_cameras(sim, target, stack)
+            _live.update(sim=sim, cameras=cameras, rigs=rigs, stack=stack.pop_all())
+    return _live["cameras"], _live["rigs"], ids
+
+
 def bbox_image(rgb, segmentation, ids, outline="red"):
     prompt = Image.fromarray(rgb)
     y, x = np.nonzero(np.isin(segmentation, ids))

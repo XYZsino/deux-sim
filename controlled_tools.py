@@ -344,8 +344,12 @@ TRAVEL_LIFT = -.005  # primitive_pick travels at dock lift + 0.10 m
 
 
 def _fold_free_arms(motion, sim, session):
-    """Fold the arms that hold nothing into the ready pose; arms holding an item keep their pose."""
-    ready = np.array([.55, -.5, 0, 1.94, 0, 0, 0])
+    """Fold the arms that hold nothing into the ready pose; arms holding an item keep their pose.
+
+    This is the arm pose every GR00T training episode starts from (2sin0/deux-cola-both-hands-1000). The
+    arms stay out of the head image and clear of front-row items 0.46 m ahead; with the shoulder at .55
+    the fingers reached over the shelf and knocked those items down during the approach."""
+    ready = np.array([.999, -.499, 0, 1.749, 0, 0, 0])
     hands = get_hand_state(sim, session)
     free = [(session.arms[s].ik.arm_dofs, ready if s == "left" else -ready)
             for s in HANDS if hands[s]["status"] != "holding"]

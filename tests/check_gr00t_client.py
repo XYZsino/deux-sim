@@ -69,3 +69,41 @@ for length in (1, 16, 30, 48):
     horizon, refill = chunk_settings(len(poses), None, None)
     assert horizon == length and 0 <= refill < horizon
 assert chunk_settings(30, 10, None) == (10, 4)
+
+from run_gr00t import model_sides
+
+both = {f"{s}_{k}": np.full((1, 30, w), i, "f4") for i, s in enumerate(("left", "right")) for k, w in (("eef", 9), ("hand", 7))}
+poses, fingers = action_chunk((both, None), ("left", "right"))
+assert poses.shape == (30, 18) and fingers.shape == (30, 14)
+assert (poses[:, :9] == 0).all() and (poses[:, 9:] == 1).all() and (fingers[:, 7:] == 1).all()
+config = lambda keys: {"state": {"as_json": {"modality_keys": keys}}}
+assert model_sides(config(["right_arm", "right_hand", "right_eef"])) == ("right",)
+assert model_sides(config(["left_arm", "left_hand", "left_eef", "right_arm", "right_hand", "right_eef"])) == ("left", "right")
+print("Two-arm action chunk and checkpoint side checks passed.")
+
+from types import SimpleNamespace
+
+from run_gr00t import selected_target
+from skill_runtime import bind
+
+image = np.zeros((2, 2, 3), "u1")
+session = SimpleNamespace(selected_object=dict(object="cola", world=[0, 0, 0], body="cola_1_2", prompt=image))
+body, prompt = selected_target(session)
+assert body == "cola_1_2" and prompt is image
+# Used image, nothing selected, selected without an image, and an item the checkpoint cannot pick.
+for selected in (session.selected_object, None, dict(object="cola", world=[0, 0, 0]),
+                 dict(object="gopizza", body="gopizza", prompt=image)):
+    try:
+        selected_target(SimpleNamespace(selected_object=selected))
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted {selected}")
+assert bind('{"skill": "pick_vla", "side": "left"}', {}).args["target"] is None
+assert bind('{"skill": "pick_vla", "target": "cola"}', {}).args["side"] is None
+for step in ('{"skill": "pick_vla", "target": "gopizza"}', '{"skill": "pick_vla", "target": 1}'):
+    try:
+        bind(step, {})
+    except ValueError:
+        continue
+    raise AssertionError(f"accepted {step}")
+print("Selected target image and optional pick_vla target checks passed.")

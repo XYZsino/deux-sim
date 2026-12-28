@@ -18,7 +18,7 @@ FIELDS = {
     "move_to_pose": {"side", "target"},
     "execute_trajectory": {"side", "trajectory"},
     "close_gripper": {"side"},
-    "pick_vla": {"target", "steps", "horizon", "port", "refill_steps"},
+    "pick_vla": {"target", "steps", "horizon", "port", "refill_steps", "side"},
     # Planner-facing skills from controlled_tools: look (no motion) and act from where the base stands.
     "scan_object": set(),
     "get_hand_state": set(),
@@ -157,10 +157,12 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
     if not isinstance(name, str) or name not in supported:
         raise ValueError("Unknown skill")
     if name == "pick_vla":
+        args.setdefault("target", None)  # None: the item and boxed image select_object left on the session
         args.setdefault("port", 5555)
         args.setdefault("horizon", None)
         args.setdefault("steps", 150)
         args.setdefault("refill_steps", None)
+        args.setdefault("side", None)  # None: the hand nearer to the target, for a two-arm checkpoint
     if name in ("get_grasp_options", "pick"):
         args.setdefault("track", None)
     if name == "move_to":
@@ -168,7 +170,7 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
             args.setdefault(k, 0.)
     if set(args) != FIELDS[name]:
         raise ValueError(f"{name} expects {sorted(FIELDS[name])}")
-    if "side" in args and args["side"] not in ("left", "right"):
+    if "side" in args and args["side"] not in ("left", "right") and not (name == "pick_vla" and args["side"] is None):
         raise ValueError("Expected left or right")
     if "hand" in args and args["hand"] not in ("left", "right"):
         raise ValueError("Expected hand left or right")
@@ -198,7 +200,8 @@ def bind(step, routines, *, gui=False, supported=FIELDS):
     if name == "execute_trajectory":
         trajectory_points(args["side"], args["trajectory"])
     if name == "pick_vla":
-        if (not isinstance(args["target"], str) or not args["target"].startswith("cola")
+        target = args["target"]
+        if ((target is not None and not (isinstance(target, str) and target.startswith("cola")))
                 or not all(type(args[k]) is int for k in ("steps", "port"))
                 or not 1 <= args["port"] <= 65535 or args["steps"] < 1
                 or (args["horizon"] is not None and (type(args["horizon"]) is not int or args["horizon"] < 1))

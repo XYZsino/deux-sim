@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 
+import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 from robosimstudio_studio.routine import hand
@@ -234,6 +235,23 @@ def hand_contacts(sim):
                 if item in kinds and link.startswith(f"deux_{side}_hand_"):
                     result[side].add(item)
     return {side:sorted(items) for side,items in result.items()}
+
+def finger_forces(sim):
+    """Total normal force on each finger [N], ordered thumb, index, third: an ideal, noise-free tactile sensor.
+
+    Like a real one it cannot tell what is touching: an item, the table and another finger all count.
+    """
+    model, data = sim.pipeline.solver.mj_model, sim.pipeline.solver.mj_data
+    result = {"left": [0.] * 3, "right": [0.] * 3}
+    force = np.zeros(6)
+    for i, contact in enumerate(data.contact):
+        touching = {(side, k) for geom in contact.geom for side in result for k, finger in enumerate(("thumb", "index", "third"))
+                    if model.body(int(model.geom_bodyid[geom])).name.startswith(f"deux_{side}_hand_{finger}_")}
+        if touching:
+            mujoco.mj_contactForce(model, data, i, force)
+            for side, k in touching:
+                result[side][k] += float(force[0])
+    return result
 
 from camera_models import left_grasp_rectified_spec, right_grasp_rectified_spec
 for side, calibrate in (("left", left_grasp_rectified_spec), ("right", right_grasp_rectified_spec)):

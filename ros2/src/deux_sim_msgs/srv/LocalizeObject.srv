@@ -5,3 +5,6 @@ bool success
 string message
 geometry_msgs/Point position
 uint32 pixels
+# Visible surface in base_link [m]: height of its highest point, and its longest horizontal span.
+float64 top
+float64 length

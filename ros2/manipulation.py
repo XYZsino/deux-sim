@@ -15,28 +15,49 @@ def _base(sim):
     return pose[:3], Rotation.from_quat(pose[3:])
 
 
+_rigs = {}  # camera name -> (sim, camera, renderer), kept until the scene is rebuilt
+
+
+def _rig(sim, camera):
+    """Making a renderer blocks the sim loop for 0.3 s and at times over 1 s, and the Behavior Manager
+    faults on >1 s of stale feedback. The Runtime Monitor localizes items all through a skill, so keep one."""
+    if camera == "zed2i_left":
+        # The tiled renderer ignores the near clip, so this camera would only see the inside of its own housing.
+        from controlled_tools import _head_renderer
+        return _head_renderer(sim)
+    if camera not in _rigs or _rigs[camera][0] is not sim:
+        if camera in _rigs:
+            try:
+                _rigs.pop(camera)[2].close()
+            except Exception:  # the old sim may already be torn down
+                pass
+        cam = sim._camera_for(camera)
+        _rigs[camera] = sim, cam, sim.make_renderer("tiled", cameras=[cam], channels=["seg", "depth"])
+    return _rigs[camera][1:]
+
+
 def _localize(sim, name, camera, objects):
     if name not in objects or camera not in CAMERAS:
         raise ValueError("Unknown object instance or camera")
-    cam = sim._camera_for(camera)
-    rig = sim.make_renderer("tiled", cameras=[cam], channels=["seg", "depth"])
-    try:
-        frame = rig.render(sim.state)[camera]
-        depth = np.asarray(frame["depth"])
-        labels = sim.scene.handles.segmentation_names()
-        ids = [idx for idx, label in labels.items() if label == name]
-        y, x = np.nonzero(np.isin(frame["seg"], ids) & np.isfinite(depth) & (depth > cam.near))
-        if not len(x):
-            raise ValueError(f"{name} is not visible in {camera}")
-        rays = np.stack((x + .5, y + .5, np.ones_like(x)))
-        cloud = (np.linalg.solve(cam.intrinsics, rays) * depth[y, x]).T
-        pose = cam.pose_on_body(sim.state.body_q.numpy())
-        world = pose[:3, :3] @ np.median(cloud, axis=0) + pose[:3, 3]
-        origin, rotation = _base(sim)
-        xyz = rotation.inv().apply(world - origin)
-        return dict(position=dict(zip("xyz", xyz.tolist())), pixels=len(x))
-    finally:
-        rig.close()
+    cam, rig = _rig(sim, camera)
+    frame = rig.render(sim.state)[camera]
+    depth = np.asarray(frame["depth"])
+    labels = sim.scene.handles.segmentation_names()
+    ids = [idx for idx, label in labels.items() if label == name]
+    y, x = np.nonzero(np.isin(frame["seg"], ids) & np.isfinite(depth) & (depth > cam.near))
+    if not len(x):
+        raise ValueError(f"{name} is not visible in {camera}")
+    rays = np.stack((x + .5, y + .5, np.ones_like(x)))
+    cloud = (np.linalg.solve(cam.intrinsics, rays) * depth[y, x]).T
+    pose = cam.pose_on_body(sim.state.body_q.numpy())
+    world = pose[:3, :3] @ np.median(cloud, axis=0) + pose[:3, 3]
+    origin, rotation = _base(sim)
+    xyz = rotation.inv().apply(world - origin)
+    points = rotation.inv().apply(cloud @ pose[:3, :3].T + pose[:3, 3] - origin)
+    angles = np.deg2rad(np.arange(0, 180, 15))
+    spans = np.ptp(np.percentile(points[:, :2] @ [np.cos(angles), np.sin(angles)], [1, 99], axis=0), axis=0)
+    return dict(position=dict(zip("xyz", xyz.tolist())), pixels=len(x),
+                top=float(np.percentile(points[:, 2], 99)), length=float(spans.max()))
 
 
 def _target(spec):

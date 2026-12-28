@@ -28,6 +28,7 @@ ROS 2 Jazzy의 `/deux_sim` 브리지가 시뮬레이터와 연결된다. 독립 
 | 출력 | /arm/joint_states, /mobile/joint_states, /deux/joint_states | sensor_msgs/msg/JointState |
 | 출력 | /mobile/deux_mobile_controller/odom | nav_msgs/msg/Odometry |
 | 출력 | /deux/{left,right}/ee_pose | geometry_msgs/msg/PoseStamped, base_link 기준 |
+| 출력 | /hand/{left,right}/tactile | deux_hand_msgs/msg/TactileData, 손가락별 수직 접촉력 합 [N] |
 | 출력 | /camera/image_raw, /wrist_left/image_raw, /wrist_right/image_raw | sensor_msgs/msg/Image, rgb8 |
 | 출력 | /deux/zed2i_left/depth | sensor_msgs/msg/Image, 32FC1, m |
 | 출력 | /camera/info, /wrist_left/camera_info, /wrist_right/camera_info | sensor_msgs/msg/CameraInfo |
@@ -38,6 +39,8 @@ ROS 2 Jazzy의 `/deux_sim` 브리지가 시뮬레이터와 연결된다. 독립 
 관절명은 DEUX 형식(예: arm_l_joint1)이며, 전체 상태에는 베이스·리프트·손가락도 포함된다. 팔은 부분 관절과 여러 위치 waypoint를 지원한다. 시간 기준은 수신 당시 시뮬레이션 시각에 대한 time_from_start이며 선형 보간한다. 위치 궤적 토픽과 액션을 모두 지원한다. 속도·가속도 추종은 지원하지 않는다. 모바일은 동체 좌표계의 x/y/yaw 속도를 평면 베이스 모델에 적용하고 1초 후 타임아웃된다. 리프트는 STOP=0, UP=1, DOWN=2를 사용한다. 손 단독 명령은 참조 레포에서 의미를 확인한 열기 프리셋(action_state=2)을 지원한다. 물체별 닫기는 기존 Pick 서비스의 관절별 파지 자세를 사용한다. 실기 손 드라이버의 모터 ID·제스처 프리셋은 에뮬레이션하지 않는다.
 
 관측 타이머의 목표 주기는 30 Hz이다. 영상은 구독자가 있을 때 렌더링하며 같은 관측의 상태·영상에는 같은 시뮬레이션 시각이 붙는다. 렌더링이나 GUI 부하에 따라 발행률은 달라질 수 있다. 
+
+촉각 토픽의 `f1`, `f2`, `f3`는 엄지, 검지, 셋째 손가락 순서이며 각각 값이 하나다. 이 순서와 단위(N)는 시뮬레이터에서 정한 것으로 실기 드라이버와 맞춰 확인하지 않았다. 값은 물리 엔진이 계산한 접촉력이라 잡음이 없고, 손바닥은 재지 않는다. 물체, 테이블, 다른 손가락을 구분하지 않으므로 힘이 있다는 것만으로 파지 성공을 판정하지 않는다. 놓침 판정은 브리지가 하지 않는다.
 
 ### DEUX 팔 제어 호환 범위
 
@@ -112,7 +115,7 @@ Python 에이전트에서 `deux_sim_msgs.srv`의 아래 타입으로 ROS 클라�
 | `solve_ik` (SolveIK) | `side`, 손목의 목표 `target` (Pose) | cuRobo가 독립적으로 계산한 관절각 7개(rad). 팔은 움직이지 않는다. |
 | `plan_motion` (PlanMotion) | `side`, 같은 `target` | IK 후보를 구하고 B-spline 궤적을 최적화해 각 웨이포인트의 관절각과 시간을 반환한다. 사전에 `solve_ik`를 호출할 필요가 없다. |
 | `execute_trajectory` (ExecuteTrajectory) | `side`, `trajectory` (JointTrajectory) | 관절 한계, 속도, 시작 자세 및 현재 장면에서의 충돌을 확인한 뒤 시간 지정 경로를 실행한다. 최종 관절 오차가 각 0.035 rad 이내일 때 완료된다. |
-| `localize_object` (LocalizeObject) | `object` 인스턴스 이름, `camera` | 가시 표면의 대표 위치(m)와 사용한 픽셀 수. 시뮬레이터의 인스턴스 분할 영상과 같은 프레임의 깊이를 사용한다. |
+| `localize_object` (LocalizeObject) | `object` 인스턴스 이름, `camera` | 가시 표면의 대표 위치(m), 사용한 픽셀 수, 가장 높은 점의 높이 `top`(m), 가장 긴 가로 길이 `length`(m). 시뮬레이터의 인스턴스 분할 영상과 같은 프레임의 깊이를 사용한다. |
 | `move_to_pose` (MoveToPose) | `side`, 같은 `target` | 같은 cuRobo 계획 및 실행 경로를 거친 후 관절 오차 및 측정한 손목 자세 오차(1 cm, 0.06 rad 이내)를 확인한다. |
 | `close_gripper` (CloseGripper) | `side` | 손의 닫기 프리셋을 적용하고 손가락 자세 또는 대상 접촉을 확인한다. 물체가 들렸는지는 별도로 확인해야 한다. |
 
@@ -293,7 +296,7 @@ steps = [
 | execute_trajectory | side, trajectory (JointTrajectory) |
 | set_gripper | side, close (boolean) |
 | close_gripper | side |
-| pick_vla | target (콜라 인스턴스), steps (기본 150), horizon (생략 시 첫 모델 응답의 행동 개수), refill_steps (생략 시 horizon의 40%), port (기본 5555) |
+| pick_vla | target (콜라 인스턴스. 생략하면 `session.selected_object`의 `body`를 집고, 거기 담긴 상자 사진 `prompt`를 그대로 `zed2i_left_bbox_prompt`로 보낸다. 사진은 한 번 쓰면 지워진다. target을 적으면 시작할 때 직접 그린다), side (left, right. 생략 시 목표에 가까운 손), steps (기본 150), horizon (생략 시 첫 모델 응답의 행동 개수), refill_steps (생략 시 horizon의 40%), port (기본 5555). 서버의 modality config에 `left_eef`가 있으면 양팔 상태와 `Pick up the coke can with {side} hand.`를 보내고, 없으면 오른팔만 보낸다 |
 | scan_object | 없음. 머리 카메라로 본 선반 물체(월드·로봇 기준 좌표)와 손 상태 |
 | get_hand_state | 없음. 손별 holding / empty / dropped |
 | get_grasp_options | object (cola, gopizza), track (생략 가능). 손별 사용 가능 여부와 서야 할 위치 |
@@ -304,9 +307,9 @@ steps = [
 | place | hand. 손이 이미 트레이 위에 있어야 함 (미검증) |
 
 GR00T는 호스트에 `requirements-policy.txt`를 설치하고 로컬 `gr00t_policy/server`를 실행한 뒤
-`json.dumps(dict(skill="pick_vla", target="cola"))`로 요청한다. 현재 장면의 우측 팔과 손을
-사용하므로 정면 카메라에 해당 캔이 보이고 양손이 비어 있어야 한다. 추론 대기 중에도 시뮬레이션이
-진행된다. 마지막에 오른손 접촉과 4.5 cm 초과 상승을 함께 확인한다.
+`json.dumps(dict(skill="pick_vla", target="cola", side="right"))`로 요청한다. 정면 카메라에
+해당 캔이 보이고 양손이 비어 있어야 한다. 추론 대기 중에도 시뮬레이션이
+진행된다. 마지막에 집은 손의 접촉과 4.5 cm 초과 상승을 함께 확인한다.
 
 실행기는 전체 목록의 도구 ID와 인자 구조를 수락 전에 검사한다. 현재 위치, 경로 충돌, 접촉 등
 장면 의존 조건은 실행 시점에 검사한다. Manager가 단계를 순차 실행하며 측정값을 반환한 단계는

@@ -22,7 +22,7 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from rosgraph_msgs.msg import Clock
 from trajectory_msgs.msg import JointTrajectory
 from deux_lift_controller_interfaces.msg import LiftCommand
-from deux_hand_msgs.msg import HandCtlMessage
+from deux_hand_msgs.msg import HandCtlMessage, TactileData
 from std_srvs.srv import Trigger
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from wire import request
@@ -80,6 +80,7 @@ class LiveNode(Node):
                      ("/arm/joint_states","/mobile/joint_states","/deux/joint_states")}
         self.odom=self.create_publisher(Odometry,"/mobile/deux_mobile_controller/odom",10)
         self.ee={s:self.create_publisher(PoseStamped,f"/deux/{s}/ee_pose",10) for s in ("left","right")}
+        self.tactile={s:self.create_publisher(TactileData,f"/hand/{s}/tactile",10) for s in self.ee}
         self.rgb=[self.create_publisher(Image,p+"/image_raw",1) for p in PREFIX]
         self.info=[self.create_publisher(CameraInfo,p+("/info" if i==0 else "/camera_info"),1) for i,p in enumerate(PREFIX)]
         self.depth=self.create_publisher(Image,"/deux/zed2i_left/depth",1)
@@ -223,7 +224,7 @@ class LiveNode(Node):
         pending = self.pending_tool
         serial = pending[1] if pending else None
         code=(f'import sys,json,os; _ros_path={HOST_DIR!r}; sys.path.insert(0,_ros_path) if _ros_path not in sys.path else None; '
-              f'import deux_sim_io; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r},{goal!r},{manager!r}),contacts=live.ns["hand_contacts"](live.sim),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
+              f'import deux_sim_io; print(json.dumps(dict(deux_sim_io.exchange(live,json.loads({json.dumps(commands)!r}),{cams!r},{BUFFER!r},{goal!r},{manager!r}),contacts=live.ns["hand_contacts"](live.sim),tactile=live.ns["finger_forces"](live.sim),pid=os.getpid(),tool_result=live.ended.get({serial}))))')
         try:
             reply=request(Path("/live/ctl.sock"),dict(cmd="eval",code=code),timeout=8)
             if not reply["ok"]:raise RuntimeError(reply["error"])
@@ -316,6 +317,9 @@ class LiveNode(Node):
             p,q=msg.pose.position,msg.pose.orientation
             p.x,p.y,p.z,q.x,q.y,q.z,q.w=s["ee"][side]
             pub.publish(msg)
+        for side,pub in self.tactile.items():
+            thumb,index,third=s["tactile"][side]
+            pub.publish(TactileData(f1=[thumb],f2=[index],f3=[third]))
         for i in cams:
             name=CAMS[i];header=Header(stamp=stamp,frame_id=name+"_optical")
             k=s["calibration"][name]

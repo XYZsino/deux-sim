@@ -5,6 +5,7 @@ import time
 
 from control_msgs.action import FollowJointTrajectory as Follow
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.task import Future
 from std_msgs.msg import String
 
@@ -55,7 +56,10 @@ class ArmAction:
         self.handoff = False
         self.manager = {}
         self.grasp = None
-        node.create_subscription(String, "/deux_sim/behavior_status", self.heartbeat, 1)
+        # Own callback group: the 30 Hz bridge tick shares the node's default group and, when one tick
+        # outlasts its period, starves this subscription, so every goal aborts as "heartbeat expired".
+        node.create_subscription(String, "/deux_sim/behavior_status", self.heartbeat, 1,
+                                 callback_group=MutuallyExclusiveCallbackGroup())
         self.sim_server = ActionServer(node, RunSimSkill, SIM_ACTION, self.execute,
                                        goal_callback=self.accept, cancel_callback=lambda _: CancelResponse.ACCEPT)
         self.server = ActionServer(node, Follow, ARM_ACTION, self.execute,

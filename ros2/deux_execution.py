@@ -53,7 +53,8 @@ class DeuxExecution:
             raise ValueError("DEUX status unavailable") from exc
         if (not isinstance(state, dict) or state.get("mode") != "standby" or state.get("teleop") != "off"
                 or state.get("control_owned") is not True or state.get("feedback_fresh") is not True):
-            raise ValueError("DEUX requires standby, teleop off, exclusive control and fresh feedback")
+            seen = {k: state.get(k) for k in ("mode", "teleop", "control_owned", "feedback_fresh")} if isinstance(state, dict) else state
+            raise ValueError(f"DEUX requires standby, teleop off, exclusive control and fresh feedback: {seen}")
         return state
 
     def prepare(self, steps, *, revision, gui):
@@ -110,8 +111,15 @@ class DeuxExecution:
                     if self.driver.handoff:
                         raise Handoff()
                     return self.driver.result
-        except (Exception, GeneratorExit):
-            self._stop_driver()
+        except (Exception, GeneratorExit) as cause:
+            try:
+                self._stop_driver()
+            except Exception as exc:
+                if isinstance(cause, GeneratorExit):
+                    raise
+                # Stopping is asynchronous, so this is the usual path: keep why the skill was stopped.
+                self.manager.fault = f"{exc} after: {cause}"
+                raise RuntimeError(self.manager.fault) from cause
             raise
         finally:
             if self.driver.durations:

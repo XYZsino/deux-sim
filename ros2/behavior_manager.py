@@ -69,6 +69,8 @@ class BehaviorManager:
                 payload.update(child_index=index, child_step=plan["children"][str(plan["step_index"])][index])
                 if kind.startswith("skill_child_") or "duration_ms" in details:
                     payload.update(skill_id=f"{parent}/{index}", parent_skill_id=parent)
+        if kind == "item_ready":
+            payload.update(target=plan["target"], lookahead=plan["lookahead"], wait_s=plan["wait_s"])
         payload.update(details)
         timestamp = details.get("received_at") or time.time()
         self.db.execute("INSERT INTO execution_events(episode,plan,timestamp,event,data) VALUES(?,?,?,?,?)",

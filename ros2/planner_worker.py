@@ -5,7 +5,7 @@ from threading import Event
 import time
 
 
-def _serve(pipe):
+def _serve(pipe, item_planner=None):
     from curobo_planner import initialize, plan
 
     planners = {}
@@ -16,7 +16,9 @@ def _serve(pipe):
             except EOFError:
                 return
             try:
-                if goal is None:
+                if item_planner is not None:
+                    value = item_planner(snapshot)
+                elif goal is None:
                     if key not in planners:
                         planners[key] = initialize(side, names, snapshot)
                     value = None
@@ -28,7 +30,8 @@ def _serve(pipe):
 
 
 class PlannerWorker:
-    def __init__(self):
+    def __init__(self, *, item_planner=None):
+        self.item_planner = item_planner
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="planner-watchdog")
         self.process = None
         self.closing = Event()
@@ -79,13 +82,14 @@ class PlannerWorker:
                 self._phase("starting")
                 ctx = multiprocessing.get_context("spawn")
                 self.pipe, child = ctx.Pipe()
-                process = ctx.Process(target=_serve, args=(child,), daemon=True)
+                args = (child,) if self.item_planner is None else (child, self.item_planner)
+                process = ctx.Process(target=_serve, args=args, daemon=True)
                 process.start()
                 child.close()
                 self.process = process
             if goal is None and key in self.ready:
                 return
-            if goal is not None and key not in self.ready:
+            if self.item_planner is None and goal is not None and key not in self.ready:
                 raise RuntimeError("Planner lost readiness")
             self._phase("warming_up" if goal is None else "planning")
             self.pipe.send((token, key, side, names, snapshot, goal))
@@ -115,6 +119,15 @@ class PlannerWorker:
         if error:
             raise ValueError(error)
         return value
+
+    def submit_item(self, token, snapshot, timeout=300):
+        """Only the manager consumes the result. Cancellation cannot send an action."""
+        if self.item_planner is None or self.closing.is_set():
+            raise RuntimeError("Item planner unavailable")
+        cancelled = Event()
+        future = self.executor.submit(self._exchange, cancelled, time.monotonic()+timeout,
+                                      token, (token[0], "pack_item"), "right", (), snapshot, "pack_item")
+        return future, cancelled
 
     def request(self, token, key, side, names, snapshot, goal, deadline, check):
         cancelled = Event()

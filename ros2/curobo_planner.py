@@ -12,8 +12,8 @@ from pick_tools import held_objects
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _arm_config(side, names, directory, spheres, exclude_wrist):
-    source = ET.parse(ROOT / "run/mobile_deux.urdf")
+def _arm_config(side, names, directory, spheres, exclude_wrist, *, source=None, velocity=.8):
+    source = ET.parse(source if source is not None else ROOT / "run/mobile_deux.urdf")
     links = ["lift", *(f"{side}_arm_{i}" for i in range(1, 8)), f"{side}_arm_hand"]
     robot = ET.Element("robot", name="deux_arm")
     for link in source.findall("link"):
@@ -25,7 +25,7 @@ def _arm_config(side, names, directory, spheres, exclude_wrist):
         if joint.find("child").get("link") in links[1:]:
             limit = joint.find("limit")
             if limit is not None:
-                limit.set("velocity", str(min(.8, float(limit.get("velocity")))))
+                limit.set("velocity", str(min(velocity, float(limit.get("velocity")))))
             robot.append(joint)
     urdf = Path(directory) / "arm.urdf"
     ET.ElementTree(robot).write(urdf)
@@ -67,6 +67,19 @@ def _mesh_spheres(model, geom):
     return spheres
 
 
+def wrist_inertia(model, data, wrist, ids):
+    wrist_inv = Rotation.from_matrix(wrist.xmat.reshape(3, 3)).inv()
+    masses = model.body_mass[ids]
+    centers = wrist_inv.apply(data.xipos[ids] - wrist.xpos)
+    com = np.average(centers, axis=0, weights=masses)
+    inertia = np.zeros((3, 3))
+    for i, offset in zip(ids, centers - com):
+        axes = wrist_inv.as_matrix() @ data.ximat[i].reshape(3, 3)
+        inertia += (axes * model.body_inertia[i]) @ axes.T
+        inertia += model.body_mass[i] * (np.eye(3) * (offset @ offset) - np.outer(offset, offset))
+    return float(masses.sum()), com, inertia[[0,1,2,0,0,1], [0,1,2,1,2,2]]
+
+
 def _scene(live, side):
     sim = live.sim
     solver = sim.pipeline.solver
@@ -82,15 +95,7 @@ def _scene(live, side):
     # The arm-only URDF ends at the wrist. Aggregate locked fingers and payload in that frame.
     ids = [i for i in range(m.nbody) if m.body(i).name.startswith(f"deux_{side}_hand_")
            or m.body(i).name in touching or i == wrist.id]
-    masses = m.body_mass[ids]
-    centers = wrist_inv.apply(data.xipos[ids] - wrist.xpos)
-    com = np.average(centers, axis=0, weights=masses)
-    inertia = np.zeros((3, 3))
-    for i, offset in zip(ids, centers - com):
-        axes = wrist_inv.as_matrix() @ data.ximat[i].reshape(3, 3)
-        inertia += (axes * m.body_inertia[i]) @ axes.T
-        inertia += m.body_mass[i] * (np.eye(3) * (offset @ offset) - np.outer(offset, offset))
-    inertial = (float(masses.sum()), com, inertia[[0,1,2,0,0,1], [0,1,2,1,2,2]])
+    inertial = wrist_inertia(m, data, wrist, ids)
     boxes, hand, arm = [], [], {}
     if not hasattr(sim, "_deux_mesh_spheres"):
         sim._deux_mesh_spheres = {}

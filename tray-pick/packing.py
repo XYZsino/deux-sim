@@ -21,10 +21,17 @@ from pickup import ARM, PINCH, MOCHI_GRASP, MOCHI_HIGH, MOCHI_HOLD, MOCHI_HOVER,
 
 MIN_SETTLED_GAP = .004
 PLACEMENT_GAP = .016
+# Support the fold with the thumb tip while easing the opposing proximal joints.
+BAG_PINCH = PINCH + np.array([0., 0., .12, -.12, 0., .12, 0.])
 
 
 class TrajectoryUnavailable(RuntimeError):
     """A candidate was rejected before commanding the robot."""
+
+
+def bag_entry_clear(front_gap, right_gap):
+    """Reserve swing clearance at the two walls approached by the hanging bag."""
+    return front_gap >= .035 and right_gap >= .045
 
 
 def collision_points(model, data, body_id):
@@ -353,7 +360,8 @@ def lift_grasp(m, high, check, rise=.134):
         yield from m.wrist_move(wrist + [0., 0., rise], rotation, 1.7, check=check)
 
 
-def grasp_target(m, target, reference, contacts, *, defer_lift=False, retry=False, neighbors=(), multi=False):
+def grasp_target(m, target, reference, contacts, *, defer_lift=False, retry=False, neighbors=(),
+                 multi=False, bread_pinch=PINCH):
     """Retarget the calibrated wrist poses, then verify the lift from contact and height."""
     mochi = target.startswith("mochi")
     body = m.data.body(target)
@@ -438,7 +446,7 @@ def grasp_target(m, target, reference, contacts, *, defer_lift=False, retry=Fals
                     pinch[3:] *= 1.02
                 return [(group, np.r_[grasp, pinch], 1.22,
                          {"windows": np.repeat([[0., .50], [.64, 1.]], 7, axis=1)})]
-            return [(m.arm, grasp, 1.6, {}), (m.fingers, PINCH, .95 if retry else .75, {})]
+            return [(m.arm, grasp, 1.6, {}), (m.fingers, bread_pinch, .95 if retry else .75, {})]
 
         # Fingers may touch the fold on descent, never on the way to the hover pose.
         if not mochi and (len(neighbors) or not clear_path(approach, approach_only=True)):
@@ -571,6 +579,7 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
     motion = PackingMotion(sim, session) if held_motion is None else nullcontext(held_motion)
     with motion as m:
         m.sensor_guided = sensor_guided
+        lookahead = packed_poses is not None and m.planner_backend == "curobo"
         box = np.array(box_origin, dtype=float)
         positions = {name: m.data.body(name).xpos.copy() for name in targets}
         floor = next(
@@ -679,6 +688,7 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                     high = yield from grasp_target(
                         m, target, reference, lambda: contacts(sim), defer_lift=True,
                         retry=target in retry_targets, neighbors=neighbors, multi=multi,
+                        bread_pinch=BAG_PINCH if lookahead else PINCH,
                     )
                 except GraspUnavailable as exc:
                     if any(contacts(sim).values()):
@@ -767,6 +777,7 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                 return [footprint(points(m.data.body(name))) for name in targets
                         if name != target and supported(m.data.body(name))]
 
+            single_bag_entry = lookahead and not multi and not mochi
             cells = grid
             if packed_poses is not None and not mochi:
                 if layout == "left_strip":
@@ -827,6 +838,8 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                         (0., 0.), (-.034, 0.), (.034, 0.), (0., -.024), (0., .024))
                     if mochi and clearance_z is None:
                         shifts += ((-.023, 0.), (.023, 0.), (0., .022), (0., -.022))
+                    if single_bag_entry:
+                        shifts += ((.034, .024),)
                     if multi and not mochi:
                         shifts += ((-.009, 0.), (-.009, -.024), (-.009, .024))
                     for shift in shifts:
@@ -839,6 +852,10 @@ def pack(sim, session, targets, references, box_origin, contacts, clearance_z=No
                             if (packed_poses is not None and layout == "left_strip" and not mochi
                                     and xy[0]+lo_x < box[0]-edge[0]+.025):
                                 # Allow for bag swing as the hand lowers past the front rim.
+                                continue
+                            if single_bag_entry and not bag_entry_clear(
+                                xy[0]+lo_x-(box[0]-edge[0]), xy[1]+lo_y-(box[1]-edge[1])
+                            ):
                                 continue
                             if reservations and any(
                                 np.all(xy+[hi_x, hi_y]+.010 > center-size)

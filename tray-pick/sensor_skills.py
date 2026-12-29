@@ -1,5 +1,6 @@
 """Observation-driven DEUX skills. Inputs are calibration, RGB-D estimates and encoder readings."""
 from functools import partial
+import os
 from types import SimpleNamespace
 
 import mujoco as mj
@@ -11,6 +12,7 @@ from collect_continuous import compile_guide, physics_state
 from deux_robot import SOURCE_HAND_OPEN
 import layout
 from packing import hand_contacts, pack
+from pickup import MOCHI_OPEN, MOCHI_PINCH
 from tray_perception import surface_height
 
 
@@ -43,6 +45,22 @@ def ground(model, joints, poses):
         raise ValueError("Incomplete observation for the station model")
     mj.mj_fwdPosition(model, data)
     return data, sources
+
+
+def tune_mochi_grasp(hand, hz):
+    """Delay closure within the existing hold so the thumb clears the rim on descent."""
+    delay = round(.12 * hz)
+    opened = np.flatnonzero(np.max(abs(hand - MOCHI_OPEN), axis=1) < 1e-5)
+    closed = np.max(abs(hand - MOCHI_PINCH), axis=1) < 1e-5
+    pinched = np.flatnonzero(closed)
+    if not len(opened) or not len(pinched) or opened[0] >= pinched[0]:
+        raise RuntimeError("Missing mochi grasp transition")
+    end = pinched[0]
+    start = opened[opened < end][-1]
+    if end + delay >= len(hand) or not closed[end:end+delay+1].all():
+        raise RuntimeError("Mochi hold too short for delayed closure")
+    # Shift the smoothed finger samples only. Preserve wrist motion and release timing.
+    hand[start:end+delay] = hand[np.maximum(start, np.arange(start, end+delay) - delay)]
 
 
 def plan(model, joints, poses, trace, *, depth_grid=None, packed_poses=None):
@@ -79,6 +97,10 @@ def plan(model, joints, poses, trace, *, depth_grid=None, packed_poses=None):
         if len(placements) != 1 or set(placements) & packed_poses.keys():
             raise RuntimeError("Expected one new package")
         name = next(iter(placements))
+        if name.startswith("mochi_") and os.getenv("TRAY_PLANNER") == "curobo":
+            hand = commands[:, fingers]
+            tune_mochi_grasp(hand, config["hz"])
+            commands[:, fingers] = hand
         address = model.jnt_qposadr[model.body(name).jntadr[0]]
         packed_poses[name] = data.qpos[address:address+7].copy()
     elif set(placements) != set(sources):

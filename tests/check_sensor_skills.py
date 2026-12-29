@@ -10,7 +10,8 @@ from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tray-pick"))
 from curobo_motion import tray_contacts
-from sensor_skills import check_box, check_release, ground, release_frames
+from pickup import MOCHI_OPEN, MOCHI_PINCH
+from sensor_skills import check_box, check_release, ground, release_frames, tune_mochi_grasp
 from sensor_trial import station_model
 from tray_perception import FLOOR, fit_pose, localize, recover_bags, refresh_pick, surface
 
@@ -22,6 +23,18 @@ def rejects(error, fn, *args):
         return
     raise AssertionError(f"{fn.__name__} accepted invalid input")
 
+
+# A 120 ms shift must fit inside the pinch, without delaying the release.
+closing = np.linspace(MOCHI_OPEN, MOCHI_PINCH, 21)
+hand = np.vstack([closing, np.tile(MOCHI_PINCH, (12, 1)), closing[::-1]])
+original = hand.copy()
+tune_mochi_grasp(hand, 50)
+np.testing.assert_array_equal(hand[6:27], closing)
+np.testing.assert_array_equal(hand[:6], np.tile(MOCHI_OPEN, (6, 1)))
+np.testing.assert_array_equal(hand[27:], original[27:])
+rejects(RuntimeError, tune_mochi_grasp, closing.copy(), 50)
+rejects(RuntimeError, tune_mochi_grasp, closing[::-1].copy(), 50)
+rejects(RuntimeError, tune_mochi_grasp, np.zeros_like(closing), 50)
 
 model = mj.MjModel.from_xml_string("""
 <mujoco><worldbody>

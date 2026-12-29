@@ -186,6 +186,11 @@ def trial(args, report):
         report["sensor_confirmed"] = report["stage"] == "verify" and occupied and len(checks) == len(targets)
         report["evaluation"] = assess(model, data, targets, monitor)
         report["evaluation"]["errors"] = pose_errors(model, initial, poses)
+        # Evaluation only. The planner never sees the simulated package orientation.
+        report["evaluation"]["mochi_tilt_deg"] = {
+            name: float(np.degrees(np.arccos(np.clip(data.body(name).xmat[8], -1, 1))))
+            for name in targets if name.startswith("mochi_")
+        }
         if error:
             raise error
 

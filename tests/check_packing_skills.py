@@ -7,7 +7,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tray-pick"))
 from collect_continuous import replan_strategy, retime_transfer
-from packing import GraspLost, GraspUnavailable, TrajectoryUnavailable
+from packing import BAG_PINCH, GraspLost, GraspUnavailable, TrajectoryUnavailable, bag_entry_clear
+from pickup import PINCH
 from packing_skills import customer_layout, grasp_bread, grasp_mochi, plan_box_layout, select_pick_order
 
 
@@ -57,6 +58,12 @@ _, order = select_pick_order({"bread_1": (.05, .39), "bread_2": (0., .57)},
                              {"bread_1": (-.02, -.105), "bread_2": (-.02, .05)})
 assert order == ("bread_1", "bread_2")
 
+# The rotated bag's lower edges must clear both walls, not just its center.
+assert not bag_entry_clear(.137-.057-.0645, .217-.105-.051)
+assert not bag_entry_clear(.080, .044)
+assert bag_entry_clear(.137-.023-.0645, .217-.075-.051)
+assert BAG_PINCH[2] > PINCH[2] and BAG_PINCH[3] < PINCH[3] and BAG_PINCH[5] > PINCH[5]
+np.testing.assert_array_equal(BAG_PINCH[[0, 1, 4, 6]], PINCH[[0, 1, 4, 6]])
 assert grasp_bread([(.11, .03)], True)[0] != grasp_bread([], True)[0]
 assert grasp_mochi([(.05, .02)])[0][1][1] < 0 < grasp_mochi([(.05, -.02)])[0][1][1]
 layouts = ["default", "split_rows", "left_strip"]

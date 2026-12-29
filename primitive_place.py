@@ -182,9 +182,11 @@ def release(motion, side, target, context, prior, *, release_q=None):
         yield
         if supported() and target not in contacts(sim)[side]:
             break
-    lift_first = kind == "cola" or release_q is not None
+    # Backing away at tray height drags the open fingertips across the pizza box.
+    lift_first = kind in ("cola", "gopizza") or release_q is not None
     if lift_first:
-        yield from motion.move(axes[3:4], [motion.values[axes[3]] + .18], 2.)
+        rise = .12 if kind == "gopizza" else .18
+        yield from motion.move(axes[3:4], [motion.values[axes[3]] + rise], 2.)
     if release_q is not None:
         yield from motion.move(motion.fingers, panel.gripper.open_q, .5)
     yaw = motion.values[axes[2]]

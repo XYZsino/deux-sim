@@ -85,6 +85,13 @@ uv pip install -r requirements-collect.txt
 MUJOCO_GL=egl .venv/bin/python collect_episode.py layout_1/right_cola run/collection-right-cola
 ```
 
+여러 리플레이를 한 데이터셋으로 모으려면 레이아웃을 나열하고 `--workers`를 지정한다. 전체 24개에는 `all`을 쓴다. 에피소드 순서는 입력 순서를 따른다. 워커 기본값은 1이다.
+
+```bash
+MUJOCO_GL=egl .venv/bin/python collect_episode.py --workers 2 \
+  layout_1/right_cola layout_1/left_gopizza run/collection-batch
+```
+
 수집기는 50 Hz 원본 명령을 30 Hz에서 직전 목표값 유지 방식으로 재생한다. 각 행은 제어 직전의 관측과 이어지는 한 주기에 적용할 명령을 담는다. 관절 순서는 `meta/info.json`의 `names`를 따른다. 베이스 x·y와 리프트는 m, 나머지 축은 rad다.
 
 | 필드 | 의미 |

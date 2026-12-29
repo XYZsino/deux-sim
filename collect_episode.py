@@ -1,8 +1,10 @@
-"""Replay one packaged layout and export a synchronized LeRobot v2.1 dataset."""
+"""Replay packaged layouts and export a synchronized LeRobot v2.1 dataset."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 import json
+import multiprocessing
 from pathlib import Path
 import subprocess
 import tempfile
@@ -84,7 +86,7 @@ def bbox_image(rgb, segmentation, ids, outline="red"):
     return np.asarray(prompt), box
 
 
-def collect(folder, root, stack):
+def collect(folder, root, stack, episode_index, task_index, first_frame):
     import imageio.v2 as imageio
     from scene import hand_contacts
 
@@ -109,7 +111,8 @@ def collect(folder, root, stack):
             mujoco.mj_kinematics(model, fk)
             mujoco.mj_kinematics(model, data)
             row = {"action": action, "observation.state": data.qpos[coords].copy(),
-                   "timestamp": sim.time, "index": i, "frame_index": i, "episode_index": 0, "task_index": 0}
+                   "timestamp": sim.time, "index": first_frame+i, "frame_index": i,
+                   "episode_index": episode_index, "task_index": task_index}
             for hand in ("left", "right"):
                 row[f"action.ee_{hand}_base"] = ee(fk, hand)
                 row[f"observation.ee_{hand}_base"] = ee(data, hand)
@@ -130,8 +133,9 @@ def collect(folder, root, stack):
                 if pixels.shape != (480, 640, 3) or pixels.dtype != np.uint8:
                     raise ValueError(f"Invalid frame for {key}")
                 if key not in writers:
-                    path = root / VIDEO.format(episode_chunk=0, episode_index=0, video_key=key)
-                    path.parent.mkdir(parents=True)
+                    path = root / VIDEO.format(episode_chunk=episode_index//1000, episode_index=episode_index,
+                                               video_key=key)
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     writers[key] = videos.enter_context(imageio.get_writer(path, fps=FPS, codec="libx264",
                                                                           ffmpeg_params=["-threads", "1"]))
                     stats[key] = [np.full(3, np.inf), np.full(3, -np.inf), np.zeros(3), np.zeros(3)]
@@ -144,7 +148,7 @@ def collect(folder, root, stack):
                 sums[3] += np.square(sample).mean(axis=0)
             sim.step_teleop()
     lift = float(data.body(target).xpos[2] - start_z)
-    episode = dict(episode_index=0, tasks=[meta["instruction"]], length=len(rows), side=side,
+    episode = dict(episode_index=episode_index, tasks=[meta["instruction"]], length=len(rows), side=side,
                    target=target, layout=meta["layout"], lift_m=lift, bbox_xyxy_inclusive=first_box,
                    success=bool(lift > .045 and target in hand_contacts(sim)[side]))
     return rows, names, episode, stats
@@ -155,6 +159,7 @@ def export(root, rows, names, episode, images):
     import pyarrow.parquet as pq
 
     n = len(rows)
+    index = episode["episode_index"]
     features, columns, stats = {}, {}, {}
     for key in rows[0]:
         a = np.asarray([row[key] for row in rows])
@@ -173,7 +178,7 @@ def export(root, rows, names, episode, images):
         stats[key]["count"] = [n]
     np.testing.assert_allclose(columns["timestamp"].to_numpy(), np.arange(n) / FPS, atol=1e-7)
     for key, (low, high, total, squares) in images.items():
-        path = root / VIDEO.format(episode_chunk=0, episode_index=0, video_key=key)
+        path = root / VIDEO.format(episode_chunk=index//1000, episode_index=index, video_key=key)
         result = subprocess.check_output(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
             "stream=nb_read_frames,width,height,r_frame_rate", "-of", "json", str(path)])
         stream, = json.loads(result)["streams"]
@@ -185,34 +190,80 @@ def export(root, rows, names, episode, images):
         stats[key] = {k: v.reshape(3, 1, 1).tolist() for k, v in
                       zip(("min", "max", "mean", "std"), (low, high, mean, np.sqrt(np.maximum(0, squares/n - mean**2))))}
         stats[key]["count"] = [n]
-    path = root / DATA.format(episode_chunk=0, episode_index=0)
-    path.parent.mkdir(parents=True)
+    path = root / DATA.format(episode_chunk=index//1000, episode_index=index)
+    path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table(columns), path)
     if pq.read_table(path).num_rows != n:
         raise ValueError("Parquet frame count mismatch")
+    return features, episode, dict(episode_index=index, stats=stats)
+
+
+def collect_job(job):
+    folder, root, index, task, first_frame, length = job
+    with ExitStack() as stack:
+        rows, names, episode, images = collect(folder, root, stack, index, task, first_frame)
+    if len(rows) != length:
+        raise ValueError(f"Frame count changed while collecting {folder}")
+    return export(root, rows, names, episode, images)
+
+
+def write_metadata(root, tasks, records):
+    features = records[0][0]
+    if any(schema != features for schema, _, _ in records):
+        raise ValueError("Episode schemas differ")
+    count = len(records)
+    video_count = sum(feature["dtype"] == "video" for feature in features.values())
     meta = root / "meta"
     meta.mkdir()
-    info = dict(codebase_version="v2.1", robot_type="DEUX", fps=FPS, total_frames=n, total_episodes=1,
-                total_tasks=1, total_videos=len(images), total_chunks=1, chunks_size=1000, splits={"train":"0:1"},
+    info = dict(codebase_version="v2.1", robot_type="DEUX", fps=FPS,
+                total_frames=sum(episode["length"] for _, episode, _ in records), total_episodes=count,
+                total_tasks=len(tasks), total_videos=video_count*count, total_chunks=(count+999)//1000,
+                chunks_size=1000, splits={"train": f"0:{count}"},
                 features=features, data_path=DATA, video_path=VIDEO)
-    for file, value in [("info.json", info), ("episodes.jsonl", episode),
-                        ("episodes_stats.jsonl", dict(episode_index=0, stats=stats)),
-                        ("tasks.jsonl", dict(task_index=0, task=episode["tasks"][0]))]:
-        (meta / file).write_text(json.dumps(value, ensure_ascii=False) + "\n")
+    for file, values in [("info.json", [info]), ("episodes.jsonl", [episode for _, episode, _ in records]),
+                         ("episodes_stats.jsonl", [stats for _, _, stats in records]),
+                         ("tasks.jsonl", [dict(task_index=i, task=t) for i, t in enumerate(tasks)])]:
+        (meta / file).write_text("".join(json.dumps(value, ensure_ascii=False) + "\n" for value in values))
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("layout", help="e.g. layout_1/right_cola")
+    parser.add_argument("layouts", nargs="+", help="e.g. layout_1/right_cola, or 'all'")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    packaged = {str(p.parent.relative_to(ROOT / "layouts")): p.parent
+                for p in sorted((ROOT / "layouts").glob("*/*/meta.json"))}
+    selected = list(packaged) if args.layouts == ["all"] else args.layouts
+    if not selected or len(set(selected)) != len(selected) or any(name not in packaged for name in selected):
+        parser.error("Choose distinct packaged layouts, or 'all'")
     if args.output.exists():
         parser.error("Choose a new output directory")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         root = Path(tmp) / "dataset"
-        with ExitStack() as stack:
-            rows, names, episode, images = collect(ROOT / "layouts" / args.layout, root, stack)
-        export(root, rows, names, episode, images)
+        tasks, jobs, first_frame = {}, [], 0
+        for index, name in enumerate(selected):
+            folder = packaged[name]
+            meta = json.loads((folder / "meta.json").read_text())
+            task = tasks.setdefault(meta["instruction"], len(tasks))
+            with np.load(folder / "steps.npz") as steps:
+                length = (len(steps["action"]) * FPS + meta["hz"] - 1) // meta["hz"]
+            jobs.append((folder, root, index, task, first_frame, length))
+            first_frame += length
+        workers = min(args.workers, len(jobs))
+        if workers == 1:
+            records = list(map(collect_job, jobs))
+        else:
+            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                records = list(pool.map(collect_job, jobs))
+        write_metadata(root, tasks, records)
         root.rename(args.output)
-        print(json.dumps(episode))
+        for _, episode, _ in records:
+            print(json.dumps(episode))
+
+
+if __name__ == "__main__":
+    main()
